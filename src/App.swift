@@ -356,24 +356,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             // 1) 索引结构自洽 + 原子保存 / 回读一致（只写临时文件，不碰用户索引）
             let tmpIndex = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("mf-selftest-index.dat")
+            let tmpBadIndex = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("mf-selftest-index-bad.dat")
             try? FileManager.default.removeItem(at: tmpIndex)
+            try? FileManager.default.removeItem(at: tmpBadIndex)
             if let snapshotStore = IndexPersistence.load(from: IndexPersistence.indexURL) {
                 check("索引偏移量自洽（切片不越界）", snapshotStore.isOffsetConsistent)
                 let saveErr = IndexPersistence.save(snapshotStore, to: tmpIndex)
                 check("原子保存成功（失败时才回报原因）", saveErr == nil)
                 check("回读条目数与内存一致", IndexPersistence.load(from: tmpIndex)?.count == snapshotStore.count)
                 check("回读索引同样自洽", IndexPersistence.load(from: tmpIndex)?.isOffsetConsistent == true)
-                // 截断成半份：必须拒绝加载，而不是带着坏偏移继续用
-                if let size = (try? FileManager.default.attributesOfItem(atPath: tmpIndex.path))?[.size] as? Int, size > 4096 {
-                    if let data = try? Data(contentsOf: tmpIndex) {
-                        try? data.prefix(size / 2).write(to: tmpIndex)
-                        check("索引文件被截断时拒绝加载", IndexPersistence.load(from: tmpIndex) == nil)
+                if let data = try? Data(contentsOf: tmpIndex), data.count > 64 {
+                    let entryCount = snapshotStore.count
+                    // 尾部少量截断：末尾截掉约 n/4 字节，必须拒绝加载，而不是带着坏偏移继续用
+                    let tailCut = max(1, min(data.count / 4, max(1, entryCount / 4)))
+                    if data.count > tailCut {
+                        try? data.prefix(data.count - tailCut).write(to: tmpBadIndex)
+                        check("索引尾部少量截断（-\(tailCut) 字节）拒绝加载",
+                              IndexPersistence.load(from: tmpBadIndex) == nil)
                     }
+                    // 整份截半：同样拒绝加载
+                    if data.count > 4096 {
+                        try? data.prefix(data.count / 2).write(to: tmpBadIndex)
+                        check("索引文件被截断时拒绝加载", IndexPersistence.load(from: tmpBadIndex) == nil)
+                    }
+                    // magic 损坏：改坏首字节
+                    var badMagic = data
+                    badMagic[0] ^= 0xFF
+                    try? badMagic.write(to: tmpBadIndex)
+                    check("索引 magic 损坏时拒绝加载", IndexPersistence.load(from: tmpBadIndex) == nil)
+                    // version 损坏：偏移 8..11 为小端 Int32，写成不存在的版本
+                    if data.count >= 12 {
+                        var badVersion = data
+                        badVersion[8] = 0x7F; badVersion[9] = 0x00
+                        badVersion[10] = 0x00; badVersion[11] = 0x00
+                        try? badVersion.write(to: tmpBadIndex)
+                        check("索引 version 损坏时拒绝加载", IndexPersistence.load(from: tmpBadIndex) == nil)
+                    }
+                    // 偏移表非单调：header(32) + flags(n) + sizes(8n) + mtimes(4n)
+                    // + dirIdx(4n) + nameStart((n+1)*4) + dirStart((dc+1)*4) + 字节表
+                    let nameStartOffset = 32 + entryCount * 17
+                    if nameStartOffset + 8 <= data.count {
+                        var badNameStart = data
+                        for k in 0..<4 { badNameStart[nameStartOffset + 4 + k] = 0xFF }
+                        try? badNameStart.write(to: tmpBadIndex)
+                        check("索引 nameStart 偏移表非单调时拒绝加载",
+                              IndexPersistence.load(from: tmpBadIndex) == nil)
+                    }
+                    let dirStartOffset = 32 + entryCount * 21 + 4
+                    if dirStartOffset + 8 <= data.count {
+                        var badDirStart = data
+                        for k in 0..<4 { badDirStart[dirStartOffset + 4 + k] = 0xFF }
+                        try? badDirStart.write(to: tmpBadIndex)
+                        check("索引 dirStart 偏移表非单调时拒绝加载",
+                              IndexPersistence.load(from: tmpBadIndex) == nil)
+                    }
+                } else {
+                    check("临时索引文件可读", false)
                 }
             } else {
                 check("索引文件可加载", false)
             }
             try? FileManager.default.removeItem(at: tmpIndex)
+            try? FileManager.default.removeItem(at: tmpBadIndex)
 
             // 2) 根被自己的排除规则剪掉 → 能提前报出原因（不再静默扫出 0 条）
             check("根被自己的规则剪掉时报出原因",
@@ -635,10 +679,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pm.setMediaLibrariesOptIn(true)
             check("资料库开关可持久化意图", pm.settings.mediaLibrariesOptIn)
 
-            // FDA 探测必须无异常返回（自检环境通常为 false，只验证不崩、不弹窗）
+            // FDA 探测必须是真实断言，不能写死 PASS：
+            // 1) 探测路径不得包含会触发「文件与文件夹」授权弹窗的目录；
+            // 2) 判据必须识别「系统 TCC.db 可读、但受保护路径被拒」的假阳性；
+            // 3) 用本进程可构造的不可读目录实测：即使系统 TCC.db 可读也必须判未授权。
+            let fdaProbePaths = ProtectedGuard.fdaProbePaths()
+            let promptDirs = ["Desktop", "Documents", "Downloads", "Library/Mobile Documents"]
+                .map { Exclusion.normalizePath(home + "/" + $0) }
+            check("FDA 探测路径不含会弹窗的桌面/文稿/下载/iCloud Drive",
+                  !fdaProbePaths.isEmpty
+                      && !fdaProbePaths.contains { p in
+                          let np = Exclusion.normalizePath(p)
+                          return promptDirs.contains { np == $0 || np.hasPrefix($0 + "/") }
+                      })
+            check("FDA 判据：系统 TCC.db 可读但受保护路径被拒 → 不误判为已授权（捕获假阳性）",
+                  ProtectedGuard.fdaDecision(userProbe: .denied, systemTCCReadable: true) == false)
+            check("FDA 判据：受保护路径可读 → 判已授权",
+                  ProtectedGuard.fdaDecision(userProbe: .granted, systemTCCReadable: false) == true)
+            check("FDA 判据：仅在没有可用受保护路径时才回退系统 TCC.db",
+                  ProtectedGuard.fdaDecision(userProbe: .unknown, systemTCCReadable: true) == true
+                      && ProtectedGuard.fdaDecision(userProbe: .unknown, systemTCCReadable: false) == false)
+
+            let fdaUserState = ProtectedGuard.probeUserProtectedData()
+            let fdaSystemTCC = ProtectedGuard.systemTCCDBReadable()
             let fdaState = ProtectedGuard.fdaGranted()
-            log.append("INFO  FDA 探测结果：" + "\(fdaState)")
-            check("FDA 无弹窗探测可执行", true)
+            log.append("INFO  FDA 探测结果：\(fdaState) 受保护路径状态=\(fdaUserState) 系统TCC.db可读=\(fdaSystemTCC)")
+            check("FDA 真实探测无假阳性（受保护路径被拒时必须判未授权）",
+                  fdaUserState != .denied || fdaState == false)
+            check("FDA 真实探测结果与判据合成一致",
+                  fdaState == ProtectedGuard.fdaDecision(userProbe: fdaUserState,
+                                                         systemTCCReadable: fdaSystemTCC))
+            let realGuideFolders = ProtectedGuard.existingFolders()
+            check("真实 FDA 状态驱动首次引导（无 FDA 且存在保护目录时需引导）",
+                  fdaState || realGuideFolders.isEmpty
+                      || AppModel.guideNeeded(fda: fdaState, guideSeen: false, folders: realGuideFolders))
+            let realGate = ProtectedGuard.gate(roots: [home], enabledFolders: [],
+                                               skippedPaths: [], mediaLibrariesOptIn: false,
+                                               fda: fdaState)
+            check("真实 FDA 状态驱动保护位置剪枝（无 FDA 时保护目录进闸门）",
+                  fdaState || realGuideFolders.allSatisfy { realGate.blocksPath($0.path) })
+
+            // 端到端假阳性捕获：把探测路径临时换成「存在但权限 000 的目录」，
+            // 模拟受保护路径被拒；即使系统 TCC.db 可读也必须判未授权。
+            let denyDir = "/tmp/mf-fda-deny-\(ProcessInfo.processInfo.processIdentifier)"
+            try? FileManager.default.removeItem(atPath: denyDir)
+            try? FileManager.default.createDirectory(atPath: denyDir, withIntermediateDirectories: true)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: denyDir)
+            let savedOverride = ProtectedGuard.probePathsForSelfTest
+            ProtectedGuard.probePathsForSelfTest = [denyDir]
+            let simulatedFDA = ProtectedGuard.fdaGranted()
+            ProtectedGuard.probePathsForSelfTest = savedOverride
+            check("FDA 假阳性捕获：受保护路径被拒时即使系统 TCC.db 可读也判未授权",
+                  simulatedFDA == false)
+            try? FileManager.default.removeItem(atPath: denyDir)
 
             try? FileManager.default.removeItem(atPath: protRoot)
 

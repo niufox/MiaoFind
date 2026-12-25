@@ -7,7 +7,7 @@ import Darwin
 // 设计原则：
 // 1. 扫描前主动剪枝，而不是等 fts 深入目录后被系统逐个弹窗；
 // 2. 未得到用户明确选择前，不做任何可能触发 TCC 授权弹窗的探测（只 stat 路径是否存在、
-//    只读打开系统 TCC.db 判断是否已有完全磁盘访问）；
+//    只读探测受 FDA 保护的用户级路径判断是否已有完全磁盘访问）；
 // 3. 用户跳过 / 系统拒绝的位置持久化到独立集合，重启、FSEvents 重建、手动重扫都不再重试；
 // 4. 照片图库 / 音乐资料库这类包结构按名称规则整体剪枝，不进入包内遍历。
 
@@ -128,27 +128,99 @@ enum ProtectedGuard {
 
     // MARK: 无弹窗授权探测
 
-    /// 完全磁盘访问（FDA）是否已授权。
-    /// 只读打开系统 TCC 数据库：未授权时内核/TCC 直接返回 EPERM，不会弹出任何授权框。
-    /// 任何非 EPERM/EACCES 的异常都按「未知 = 未确认授权」处理，宁可保守剪枝。
-    static func fdaGranted() -> Bool {
-        let paths = [
-            "/Library/Application Support/com.apple.TCC/TCC.db",
+    /// 用户级 FDA 探测路径。
+    ///
+    /// 这些位置由 kTCCServiceSystemPolicyAllFiles（完全磁盘访问）管理：
+    /// 无 FDA 时只读 open 直接返回 EPERM/EACCES，不会弹出授权框；
+    /// 有 FDA 时可读。注意不能拿桌面/文稿/下载/iCloud Drive 来探测：
+    /// 它们属于「文件与文件夹」授权，未授权时 open/opendir 会触发系统弹窗。
+    static func fdaProbePaths() -> [String] {
+        // 自检可通过 probePathsForSelfTest 临时替换，用不可读目录模拟无授权场景
+        if let override = probePathsForSelfTest { return override }
+        let home = NSHomeDirectory()
+        return [
+            "\(home)/Library/Mail",
+            "\(home)/Library/Mail/V10/MailData/Envelope Index",
+            "\(home)/Library/Safari",
+            "\(home)/Library/Safari/Bookmarks.plist",
+            "\(home)/Library/Messages",
+            "\(home)/Library/Messages/chat.db",
+            "\(home)/Library/Cookies",
+            "\(home)/Library/HomeKit",
+            "\(home)/Library/Suggestions",
+            "\(home)/Library/Containers/com.apple.mail",
+            "\(home)/Library/Application Support/CallHistoryDB",
+            "\(home)/Library/Application Support/AddressBook",
+            "\(home)/Library/Metadata/CoreSpotlight",
         ]
+    }
+
+    /// 自检专用：临时替换探测路径（正常为 nil）。绝不在生产路径上设置。
+    static var probePathsForSelfTest: [String]? = nil
+
+    /// 单次探测的结论（纯数据，便于自检构造假阳性场景）
+    enum FDAProbeState: Equatable {
+        case granted   // 受保护路径存在且可读
+        case denied    // 受保护路径存在但被 TCC/POSIX 拒绝（EPERM/EACCES）
+        case unknown   // 没有可用的受保护路径（全部不存在或为其他错误）
+    }
+
+    /// 只读探测一批路径，判断 FDA 是否生效（不读文件内容、不递归、不弹窗）。
+    /// - 存在 EPERM/EACCES 的候选：保守按未授权处理（优先于可读，避免混入假阳性）；
+    /// - 至少一个候选可读：已授权；
+    /// - 全部不存在或异常：未知，交由调用方决定是否回退。
+    static func probeUserProtectedData(paths: [String] = fdaProbePaths()) -> FDAProbeState {
+        var sawReadable = false
+        var sawDenied = false
         for p in paths {
+            // fileExists 只做 lstat，不会触发 TCC 弹窗；不存在则跳过
+            guard FileManager.default.fileExists(atPath: p) else { continue }
+            errno = 0
             let fd = open(p, O_RDONLY)
             if fd >= 0 {
                 close(fd)
-                return true
+                sawReadable = true
+                continue
             }
             let e = errno
-            // EPERM/EACCES = 存在但无权（无 FDA）；ENOENT = 文件不存在（异常系统），继续尝试
-            if e != EPERM && e != EACCES && e != ENOENT {
-                // 其他错误（如 EIO）不代表授权，保守返回 false
-                return false
+            if e == EPERM || e == EACCES {
+                sawDenied = true
             }
         }
+        if sawDenied { return .denied }
+        if sawReadable { return .granted }
+        return .unknown
+    }
+
+    /// 系统级 TCC.db 只读探测：仅当本机所有用户级候选路径都不存在时的兜底。
+    /// 不能只凭它判 FDA —— 某些环境（如从已获 FDA 的终端启动子进程）它可读，
+    /// 并不代表本 App 自身已获授权；必须与用户级受保护路径探测配合。
+    static func systemTCCDBReadable() -> Bool {
+        let fd = open("/Library/Application Support/com.apple.TCC/TCC.db", O_RDONLY)
+        if fd >= 0 {
+            close(fd)
+            return true
+        }
         return false
+    }
+
+    /// 纯函数：合并用户级探测与系统级兜底，得到最终 FDA 判定。
+    /// 独立出来便于自检验证「系统 TCC.db 可读但受保护路径被拒」不会误判为已授权。
+    static func fdaDecision(userProbe: FDAProbeState, systemTCCReadable: Bool) -> Bool {
+        switch userProbe {
+        case .granted: return true
+        case .denied: return false
+        case .unknown: return systemTCCReadable
+        }
+    }
+
+    /// 完全磁盘访问（FDA）是否已授权。
+    /// 主判据是用户级受保护路径的只读可达性（无弹窗、真实反映授权）；
+    /// 只有本机所有候选路径都不存在时，才退回系统 TCC.db 只读探测。
+    /// 任何不确定情况都按未授权处理，宁可保守剪枝，也不因误判 true 触发连环弹窗。
+    static func fdaGranted() -> Bool {
+        fdaDecision(userProbe: probeUserProtectedData(),
+                    systemTCCReadable: systemTCCDBReadable())
     }
 
     /// 在用户明确点击「授权访问」后调用：尝试列目录以触发系统 TCC 弹窗 / 验证授权。
