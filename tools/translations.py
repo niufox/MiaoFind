@@ -272,7 +272,7 @@ T = [
 ("背景压暗越高，前景文字越清晰；为保证可读性，遮罩最低 55%。模糊单位为 pt。",
  "The darker the scrim, the clearer the text; for legibility the minimum is 55%. Blur is measured in pt.",
  "Чем сильнее затемнение, тем чётче текст; для читаемости минимум 55%. Размытие — в pt."),
-("背景图", "Background image", "Фоновое изображение"),
+("背景图", "Background", "Фон"),
 ("背景模糊强度", "Background blur amount", "Сила размытия фона"),
 ("背景遮罩强度", "Background scrim amount", "Сила затемнения фона"),
 ("表情与符号面板", "Emoji & Symbols panel", "Панель эмодзи и символов"),

@@ -926,13 +926,23 @@ struct SettingsView: View {
         }
     }
 
+    /// 滑杆标签列宽：中文两字 28pt 足够，英/俄按当前语言的实际字宽取，两条滑杆仍对齐
+    private var sliderLabelWidth: CGFloat {
+        let font = NSFont.systemFont(ofSize: 11)
+        let widest = [L("遮罩"), L("模糊")]
+            .map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        return max(28, ceil(widest) + 2)
+    }
+
     private func sliderRow(label: String, value: Binding<Double>, range: ClosedRange<Double>,
                            text: String, a11y: String) -> some View {
         HStack(spacing: G.gapM) {
             Text(label)
                 .font(F.hint)
                 .foregroundStyle(Color.primary.opacity(0.72))
-                .frame(width: 28, alignment: .leading)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .frame(width: sliderLabelWidth, alignment: .leading)
             Slider(value: value, in: range)
                 .accessibilityLabel(a11y)
                 .accessibilityValue(text)

@@ -47,7 +47,7 @@ extension L10nTable {
         d["结果较多，补充关键词可缩小范围"] = Tr(en: "Many results — add keywords to narrow them down", ru: "Много результатов — добавьте ключевые слова")
         d["翻页"] = Tr(en: "Page", ru: "Стр.")
         d["背景压暗越高，前景文字越清晰；为保证可读性，遮罩最低 55%。模糊单位为 pt。"] = Tr(en: "The darker the scrim, the clearer the text; for legibility the minimum is 55%. Blur is measured in pt.", ru: "Чем сильнее затемнение, тем чётче текст; для читаемости минимум 55%. Размытие — в pt.")
-        d["背景图"] = Tr(en: "Background image", ru: "Фоновое изображение")
+        d["背景图"] = Tr(en: "Background", ru: "Фон")
         d["背景模糊强度"] = Tr(en: "Background blur amount", ru: "Сила размытия фона")
         d["背景遮罩强度"] = Tr(en: "Background scrim amount", ru: "Сила затемнения фона")
         d["表情与符号面板"] = Tr(en: "Emoji & Symbols panel", ru: "Панель эмодзи и символов")
