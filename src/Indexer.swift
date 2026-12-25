@@ -357,7 +357,7 @@ enum Indexer {
     @inline(__always)
     static func entryFlag(_ name: UnsafePointer<UInt8>, _ len: Int) -> UInt8 {
         var f: UInt8 = 0
-        if len > 0 && name[0] == UInt8(ascii: ".") { f |= EntryFlag.hidden }
+        if IndexFold.isHiddenName(name, len) { f |= EntryFlag.hidden }
         return f
     }
 
@@ -369,35 +369,8 @@ enum Indexer {
     @inline(__always)
     static func withLower(_ scratch: inout [UInt8], _ p: UnsafePointer<UInt8>, _ n: Int,
                           body: (UnsafePointer<UInt8>, Int) -> Void) {
-        if scratch.count < n + 1 { scratch = [UInt8](repeating: 0, count: n + 64) }
-        var nonASCII = false
-        scratch.withUnsafeMutableBufferPointer { sb in
-            let dst = sb.baseAddress!
-            var i = 0
-            while i < n {
-                let b = p[i]
-                if b >= 0x80 {
-                    nonASCII = true
-                    dst[i] = b
-                } else if b >= UInt8(ascii: "A") && b <= UInt8(ascii: "Z") {
-                    dst[i] = b + 32
-                } else {
-                    dst[i] = b
-                }
-                i += 1
-            }
-        }
-        if nonASCII {
-            let s = String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self).lowercased()
-            let lb = Array(s.utf8)
-            lb.withUnsafeBufferPointer { bp in
-                body(bp.baseAddress!, bp.count)
-            }
-        } else {
-            scratch.withUnsafeBufferPointer { sb in
-                body(sb.baseAddress!, n)
-            }
-        }
+        // 折叠规则与 IndexStore.search 的查询归一化共用 IndexFold，只有一份实现
+        IndexFold.foldBytes(p, n, scratch: &scratch, body: body)
     }
 
     @inline(__always)
@@ -420,6 +393,66 @@ enum Indexer {
 
 // MARK: - 落盘 / 读取（启动秒开）
 
+/// 串行保存队列：所有写盘（后台 saveIndex / 退出 saveIndexNow）都走这里。
+/// · 唯一 tmp：每次保存用自己的 `index.dat.tmp.<uuid>`，绝不共用同一个 tmp 文件；
+/// · generation：入队时记录代数，执行时比对当前代数，旧代快照不得覆盖更新的索引；
+/// · 原子替换：失败时删自己的 tmp，旧 index.dat 原样保留。
+enum IndexSaveQueue {
+    static let queue = DispatchQueue(label: "miaofind.index-save", qos: .utility)
+    private static let lock = NSLock()
+    private static var generation: UInt64 = 0
+
+    /// 当前保存代数（主线程 / 后台共用一把锁）
+    static var currentGeneration: UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        return generation
+    }
+
+    /// 索引换代：新快照入队前调用，使排队中的旧代保存全部作废
+    @discardableResult
+    static func advance() -> UInt64 {
+        lock.lock(); defer { lock.unlock() }
+        generation &+= 1
+        return generation
+    }
+
+    static func isCurrent(_ gen: UInt64) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return generation == gen
+    }
+
+    /// 后台异步保存（不阻塞调用方）。completion 回主线程。
+    static func enqueue(store: IndexStore, url: URL, gen: UInt64,
+                        completion: @escaping (String?) -> Void) {
+        queue.async {
+            let result = perform(store: store, url: url, gen: gen)
+            DispatchQueue.main.async { completion(result) }
+        }
+    }
+
+    /// 同步保存（退出时用）：在串行队列上执行，与后台保存互斥、共用同一代检查。
+    static func performSync(store: IndexStore, url: URL, gen: UInt64) -> String? {
+        if queue === DispatchQueue.currentQueueLabel {
+            return perform(store: store, url: url, gen: gen)
+        }
+        return queue.sync { perform(store: store, url: url, gen: gen) }
+    }
+
+    /// 已在串行队列内：先比对代数，再写唯一 tmp + 原子替换
+    static func perform(store: IndexStore, url: URL, gen: UInt64) -> String? {
+        guard isCurrent(gen) else { return nil }   // 旧代快照：直接丢弃，不回退索引
+        return IndexPersistence.save(store, to: url, tmpSuffix: UUID().uuidString)
+    }
+}
+
+private extension DispatchQueue {
+    /// 仅用 label 比较当前队列，避免 Swift 并发模型下 DispatchQueue.sync 的重入死锁
+    static var currentQueueLabel: DispatchQueue? {
+        let label = String(cString: __dispatch_queue_get_label(nil), encoding: .utf8) ?? ""
+        return label == "miaofind.index-save" ? IndexSaveQueue.queue : nil
+    }
+}
+
 enum IndexPersistence {
 
     static let magic: [UInt8] = Array("MIAOFND2".utf8)
@@ -435,7 +468,8 @@ enum IndexPersistence {
     static var indexURL: URL { directory.appendingPathComponent("index.dat") }
 
     /// 写盘：成功返回 nil，失败返回给用户看的原因（磁盘满 / 只读卷），不能只 NSLog
-    static func save(_ store: IndexStore, to url: URL) -> String? {
+    /// tmpSuffix 由 IndexSaveQueue 提供唯一值；并发保存绝不共用 index.dat.tmp。
+    static func save(_ store: IndexStore, to url: URL, tmpSuffix: String? = nil) -> String? {
         let n = store.count
         guard n > 0 else { return L("索引为空，未写入") }
         let dc = store.dirCount
@@ -445,7 +479,7 @@ enum IndexPersistence {
         let dirIdx = store.dirIdx, nameStart = store.nameStart, dirStart = store.dirStart
         let nameBuf = store.nameBuf, lnameBuf = store.lnameBuf, dirBuf = store.dirBuf
 
-        let tmp = url.appendingPathExtension("tmp")
+        let tmp = url.appendingPathExtension("tmp").appendingPathExtension(tmpSuffix ?? "single")
         let created = FileManager.default.createFile(atPath: tmp.path, contents: nil)
         guard created, let fh = try? FileHandle(forWritingTo: tmp) else {
             NSLog("[MiaoFind] createFile failed at %@ created=%d err=%@", tmp.path, created ? 1 : 0, String(describing: NSError(domain: NSPOSIXErrorDomain, code: Int(errno))))

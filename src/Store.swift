@@ -1,5 +1,91 @@
 import Foundation
 
+// MARK: - 索引 / 搜索共用的规则契约
+//
+// 索引构建（Indexer.withLower）与搜索（IndexStore.search）必须用同一套：
+//   · 大小写折叠：ASCII 大写 +32，含非 ASCII 时交给 String.lowercased()；
+//   · 查询归一化与 token 切分：小写 + 去首尾空白，按空白切、丢空 token；
+//   · 隐藏项：名字以 . 开头即 hidden，搜索是否放行只看 showHidden。
+// 契约集中在这里，避免两边各自实现后漂移（增量收敛会放大这种漂移）。
+enum IndexFold {
+
+    static func normalizeQuery(_ raw: String) -> String {
+        raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func tokens(_ normalized: String) -> [String] {
+        normalized.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
+            .map(String.init)
+    }
+
+    /// 点开头的 token 表示「我明确要找隐藏项」（.zshrc、config .env）
+    static func queryWantsHidden(_ raw: String) -> Bool {
+        let t = normalizeQuery(raw)
+        if t.isEmpty { return false }
+        return tokens(t).contains { $0.hasPrefix(".") }
+    }
+
+    static func isHiddenName(_ p: UnsafePointer<UInt8>, _ len: Int) -> Bool {
+        len > 0 && p[0] == UInt8(ascii: ".")
+    }
+
+    static func hides(flags: UInt8, showHidden: Bool) -> Bool {
+        !showHidden && (flags & EntryFlag.hidden) != 0
+    }
+
+    /// 字节级大小写折叠（复用 scratch，避免每条目分配）：与 normalizeQuery 的规则一致
+    @inline(__always)
+    static func foldBytes(_ p: UnsafePointer<UInt8>, _ n: Int,
+                         scratch: inout [UInt8],
+                         body: (UnsafePointer<UInt8>, Int) -> Void) {
+        if scratch.count < n + 1 { scratch = [UInt8](repeating: 0, count: n + 64) }
+        var nonASCII = false
+        scratch.withUnsafeMutableBufferPointer { sb in
+            let dst = sb.baseAddress!
+            var i = 0
+            while i < n {
+                let b = p[i]
+                if b >= 0x80 {
+                    nonASCII = true
+                    dst[i] = b
+                } else if b >= UInt8(ascii: "A") && b <= UInt8(ascii: "Z") {
+                    dst[i] = b + 32
+                } else {
+                    dst[i] = b
+                }
+                i += 1
+            }
+        }
+        if nonASCII {
+            let s = String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self).lowercased()
+            let lb = Array(s.utf8)
+            lb.withUnsafeBufferPointer { bp in
+                body(bp.baseAddress!, bp.count)
+            }
+        } else {
+            scratch.withUnsafeBufferPointer { sb in
+                body(sb.baseAddress!, n)
+            }
+        }
+    }
+}
+
+/// 增量收敛的唯一判定：上一轮候选池必须完整、隐藏策略未变、单 token 且新查询是旧查询的延长。
+/// 候选池被 cap / limit 截断时，继续打字必须全量重算，否则永远看不到截断线之外的命中。
+enum SearchPolicy {
+    static let hitCap = 20000
+    static func canReuse(previousResults: [Int32]?, previousQuery: String?,
+                          previousTruncated: Bool, previousHidden: Bool?, hidden: Bool,
+                          tokenCount: Int, normalizedQuery: String) -> Bool {
+        guard !previousTruncated, previousHidden == hidden,
+              let prev = previousResults, let prevQ = previousQuery,
+              !prev.isEmpty, !prevQ.isEmpty,
+              tokenCount == 1, !prevQ.contains(" "),
+              normalizedQuery.count > prevQ.count, normalizedQuery.hasPrefix(prevQ) else { return false }
+        return true
+    }
+}
+
 // MARK: - 标志位
 
 enum EntryFlag {
@@ -11,7 +97,16 @@ enum EntryFlag {
 struct SearchOutcome {
     var hits: [Int32] = []
     var elapsedMS: Double = 0
+    /// 候选池被 cap 截断（全量扫描结果不完整），下一轮绝不能在此基础上做增量收敛
     var truncated: Bool = false
+}
+
+/// 上一轮搜索的状态，供增量收敛判定（全量 / 截断 / 隐藏策略）
+struct SearchContext {
+    var results: [Int32]? = nil
+    var query: String? = nil
+    var truncated: Bool = false
+    var hidden: Bool? = nil
 }
 
 struct Scored {
@@ -238,22 +333,26 @@ final class IndexStore {
     // MARK: 搜索
 
     func search(query raw: String, showHidden: Bool,
-                previousResults: [Int32]?, previousQuery: String?,
+                context: SearchContext? = nil,
                 limit: Int = 500) -> SearchOutcome {
 
         let t0 = DispatchTime.now().uptimeNanoseconds
         var out = SearchOutcome()
-        let q = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let q = IndexFold.normalizeQuery(raw)
         guard !q.isEmpty else { return out }
 
-        let tokenBytes: [[UInt8]] = q.split(separator: " ").map { Array($0.utf8) }
-        guard !tokenBytes.isEmpty else { return out }
+        let tokenStrings = IndexFold.tokens(q)   // 与折叠 / 隐藏规则同一套契约
+        guard !tokenStrings.isEmpty else { return out }
+        let tokenBytes: [[UInt8]] = tokenStrings.map { Array($0.utf8) }
 
-        // 增量收敛：单 token，且新查询以旧查询开头
+        // 增量收敛：候选池未被截断、隐藏策略没变、单 token，且新查询以旧查询开头
         var incremental: [Int32]? = nil
-        if tokenBytes.count == 1, let prev = previousResults, let prevQ = previousQuery,
-           !prev.isEmpty, !prevQ.isEmpty, q.count > prevQ.count, q.hasPrefix(prevQ) {
-            incremental = prev
+        if SearchPolicy.canReuse(previousResults: context?.results,
+                                 previousQuery: context?.query,
+                                 previousTruncated: context?.truncated ?? false,
+                                 previousHidden: context?.hidden, hidden: showHidden,
+                                 tokenCount: tokenBytes.count, normalizedQuery: q) {
+            incremental = context?.results
         }
 
         let n = count
@@ -277,7 +376,7 @@ final class IndexStore {
         var scored: [Scored] = []
         scored.reserveCapacity(2048)
         var truncated = false
-        let cap = 20000
+        let cap = SearchPolicy.hitCap
 
         guard let nbB = lnameBuf.withUnsafeBufferPointer({ $0.baseAddress }),
               let nsB = nameStart.withUnsafeBufferPointer({ $0.baseAddress }),
@@ -318,7 +417,7 @@ final class IndexStore {
             @inline(__always) func consider(_ i: Int) {
                 let f = flB[i]
                 if f & EntryFlag.tomb != 0 { return }
-                if !showHidden && (f & EntryFlag.hidden) != 0 { return }
+                if IndexFold.hides(flags: f, showHidden: showHidden) { return }
                 let s = Int(nsB[i]), e = Int(nsB[i + 1])
                 let nLen = e - s
                 let base = nbB + s
@@ -358,6 +457,8 @@ final class IndexStore {
             if a.nlen != b.nlen { return a.nlen < b.nlen }
             return a.idx < b.idx
         }
+        // limit < cap 时结果虽被展示上限截断，候选池仍是完整的，可以继续增量收敛；
+        // 只有上面的 cap 截断才标记为不完整。
         let take = min(limit, scored.count)
         out.hits = scored.prefix(take).map { $0.idx }
         out.truncated = truncated

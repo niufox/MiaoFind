@@ -686,9 +686,43 @@ final class AppModel: ObservableObject {
         return nil
     }
 
+    /// force 排队决策（纯函数，自检可直接验证）：忙态只排队、已排队就去重、空闲才起新一轮
+    nonisolated static func forceReindexDecision(isRebuilding: Bool, force: Bool, queued: Bool)
+        -> (startNow: Bool, queue: Bool) {
+        if isRebuilding { return (false, force && !queued) }
+        return (true, false)
+    }
+
+    /// 上一代重建的结果不得交接给已被顶掉的新一代
+    nonisolated static func shouldHandOffRebuild(generation: Int, captured: Int) -> Bool {
+        generation == captured
+    }
+
+    /// force 请求在重建期间排队，等上一轮真正交接 / 取消后再起一轮；不并发写索引。
+    private var pendingForceReindex: (showProgress: Bool, generationAtRequest: Int)? = nil
+    /// 仅供自检 / 调试确认「force 请求已排队」的探针
+    var debugForceQueued: Bool { pendingForceReindex != nil }
+
+    /// 在跑重建结束后消费排队的 force 请求（取消分支也要调用）
+    private func drainForceReindex() {
+        guard let p = pendingForceReindex else { return }
+        pendingForceReindex = nil
+        guard !isRebuilding, p.generationAtRequest != generation else { return }
+        reindex(showProgress: p.showProgress, force: true)
+    }
+
     func reindex(showProgress: Bool = true, force: Bool = false) {
-        // 忙态互斥：菜单、空结果页、设置页共用这一个入口，避免两次全盘扫描并行
-        guard force || !isRebuilding else { return }
+        // 忙态互斥：菜单、空结果页、设置页、force 请求共用这一个入口，
+        // 绝不允许两路全盘扫描并行写索引。force 也不能顶掉在跑的重建：
+        // 记录请求并排队，上一轮结束（含取消）后再串行执行。
+        let decision = Self.forceReindexDecision(isRebuilding: isRebuilding, force: force,
+                                                 queued: pendingForceReindex != nil)
+        if !decision.startNow {
+            // 记录请求并排队，上一轮结束（含取消）后再串行执行；多次 force 去重为一条
+            if decision.queue { pendingForceReindex = (showProgress, generation) }
+            return
+        }
+        pendingForceReindex = nil
 
         // 调试截图模式：不做启动自动重建（仅 --preview-file 时设置）
         if debugSuppressAutoScan { return }
@@ -763,6 +797,7 @@ final class AppModel: ObservableObject {
                     self.needsRebuild = true
                     self.rebuildSeq &+= 1
                     self.unreachableRoots = []
+                    self.drainForceReindex()
                     return
                 }
                 let firstBuild = self.store.count == 0
@@ -809,6 +844,8 @@ final class AppModel: ObservableObject {
                 self.stage = L("就绪")
                 self.lastHits = []
                 self.lastQuery = ""
+                self.lastSearchHidden = nil
+                self.lastSearchTruncated = false
                 self.applySearchNow()
                 if let keepPath, let idx = self.rows.firstIndex(where: { $0.path == keepPath }) {
                     self.selection = idx
@@ -817,6 +854,8 @@ final class AppModel: ObservableObject {
                 self.indexDirty = true
                 self.saveIndex()
                 self.updatesSinceSave = 0
+                // 重建期间排队的 force 请求在这里（状态已交接完）串行放行
+                self.drainForceReindex()
 
                 // 剪枝子树条目数先给个快速估值，再在后台精算回填（用户看到「约 N 条」→「N 条」）
                 if !self.excludedSettled {
@@ -853,32 +892,43 @@ final class AppModel: ObservableObject {
 
     /// 索引有未落盘的改动（退出时据此决定要不要同步写 141MB）
     private var indexDirty = false
+    /// 当前索引快照代数：保存队列按代数丢弃旧代写盘，避免旧索引回退
+    private var saveGeneration: UInt64 = IndexSaveQueue.currentGeneration
 
     private func saveIndex() {
         guard persistIndexEnabled else { return }
         guard store.count > 0 else { return }
         let snapshot = store
+        let gen = IndexSaveQueue.advance()      // 换代：排队中的旧代保存全部作废
+        saveGeneration = gen
         indexDirty = true
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-        let failure = IndexPersistence.save(snapshot, to: IndexPersistence.indexURL)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                if let failure {
-                    self.indexSaveError = failure
-                } else {
-                    self.indexDirty = false
-                    self.indexSaveError = nil
-                }
+        IndexSaveQueue.enqueue(store: snapshot, url: IndexPersistence.indexURL, gen: gen) { [weak self] failure in
+            guard let self else { return }
+            guard IndexSaveQueue.isCurrent(gen), self.saveGeneration == gen else { return }
+            // 只有「当前代」的保存结果能改脏标记 / 报错，旧代保存不影响界面
+            if let failure {
+                self.indexSaveError = failure
+            } else {
+                self.indexDirty = false
+                self.indexSaveError = nil
             }
         }
     }
 
-    /// force=false 时只有「确实没落盘」才写，避免每次退出都同步写整份索引
+    /// force=false 时只有「确实没落盘」才写，避免每次退出都同步写整份索引。
+    /// 与后台保存共用串行队列 + 唯一 tmp + 代数检查。
     func saveIndexNow(force: Bool = false) {
         // 临时索引范围（--roots 调试）不得覆盖用户真实索引
         guard persistIndexEnabled, store.count > 0 else { return }
         guard force || indexDirty else { return }
-        if let failure = IndexPersistence.save(store, to: IndexPersistence.indexURL) {
+        let snapshot = store
+        let gen = saveGeneration
+        guard IndexSaveQueue.isCurrent(gen) else {
+            // 内存里已有更新一代的索引，退出保存不能拿旧代覆盖
+            indexDirty = true
+            return
+        }
+        if let failure = IndexSaveQueue.performSync(store: snapshot, url: IndexPersistence.indexURL, gen: gen) {
             indexSaveError = failure
         } else {
             indexDirty = false
@@ -967,10 +1017,7 @@ final class AppModel: ObservableObject {
     /// 查询里有点开头的词（如 .zshrc、config .env）就算「明确要找隐藏项」，
     /// 此时即使设置里没勾「包含隐藏文件」也放行隐藏项，否则「我就是要找 .zshrc」会完全无解
     nonisolated static func queryWantsHidden(_ q: String) -> Bool {
-        let t = q.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.isEmpty { return false }
-        if t.hasPrefix(".") { return true }
-        return t.split(separator: " ").contains { $0.hasPrefix(".") }
+        IndexFold.queryWantsHidden(q)
     }
 
     /// 本次搜索是否因为查询本身带点而自动放行了隐藏项（底栏提示用）
@@ -978,6 +1025,8 @@ final class AppModel: ObservableObject {
 
     /// 上一次搜索实际用的隐藏策略，变了就不能复用增量候选
     private var lastSearchHidden: Bool? = nil
+    /// 上一次候选池是否完整：被 20000 上限截断过就必须全量重算，不能继续收窄
+    private var lastSearchTruncated = false
 
     /// 最近一次实际参与排序的候选数量（自检用于证明排序覆盖了 500 条以外）
     private(set) var poolCount = 0
@@ -993,6 +1042,8 @@ final class AppModel: ObservableObject {
             poolCount = 0
             lastHits = []
             lastQuery = ""
+            lastSearchHidden = nil
+            lastSearchTruncated = false
             hiddenAutoIncluded = false
             if !keepSelection { selection = 0 }
             return
@@ -1004,16 +1055,19 @@ final class AppModel: ObservableObject {
 
         let autoHidden = Self.queryWantsHidden(q)
         let effectiveHidden = settings.showHidden || autoHidden
-        // 隐藏策略变了，上一轮的候选集不能复用（否则增量收敛会漏掉隐藏项或留着不该有的）
-        let reusePrev = (lastSearchHidden == effectiveHidden)
+        // 隐藏策略变了、或上一轮候选池被截断，都不能复用增量候选（截断后继续打字会漏结果）
+        let reusePrev = (lastSearchHidden == effectiveHidden) && !lastSearchTruncated
+        let context = SearchContext(results: reusePrev ? lastHits : nil,
+                                    query: reusePrev ? lastQuery : nil,
+                                    truncated: lastSearchTruncated,
+                                    hidden: lastSearchHidden)
         lastSearchHidden = effectiveHidden
         hiddenAutoIncluded = autoHidden && !settings.showHidden
         let outcome = store.search(query: q, showHidden: effectiveHidden,
-                                   previousResults: reusePrev ? lastHits : nil,
-                                   previousQuery: reusePrev ? lastQuery : nil,
-                                   limit: poolCap)
+                                   context: context, limit: poolCap)
         lastHits = outcome.hits
-        lastQuery = q.lowercased()
+        lastQuery = IndexFold.normalizeQuery(q)
+        lastSearchTruncated = outcome.truncated
         elapsedMS = outcome.elapsedMS
 
         var hits = outcome.hits

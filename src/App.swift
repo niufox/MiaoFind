@@ -227,10 +227,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             check("剪枝的子树被记录下来", cutWalk.stats.prunedDirs.contains { $0.hasSuffix("node_modules") })
             check("被排除的条目数可统计",
                   Exclusion.countEntries(in: cutWalk.stats.prunedDirs, deadline: 3).count >= 2)
-            let hitPlain = plainWalk.store.search(query: "dep2", showHidden: true, previousResults: nil,
-                                                  previousQuery: nil, limit: 50)
-            let hitCut = cutWalk.store.search(query: "dep2", showHidden: true, previousResults: nil,
-                                              previousQuery: nil, limit: 50)
+            let hitPlain = plainWalk.store.search(query: "dep2", showHidden: true, limit: 50)
+            let hitCut = cutWalk.store.search(query: "dep2", showHidden: true, limit: 50)
             check("被排除子树里的文件搜不到", !hitPlain.hits.isEmpty && hitCut.hits.isEmpty)
             try? fm.removeItem(atPath: tmpRoot)
 
@@ -700,6 +698,203 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   PreviewKind.of(pdfRow) == .pdf)
 
             try? FileManager.default.removeItem(atPath: pvRoot)
+
+            // ===== T3：索引保存串行化 / 收敛契约 / FSWatcher / force 重建 =====
+
+            // 1) 并发保存：唯一 tmp + 串行队列 + generation 检查
+            let t3Dir = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("mf-t3-save-\(ProcessInfo.processInfo.processIdentifier)")
+            try? FileManager.default.createDirectory(at: t3Dir, withIntermediateDirectories: true)
+            let t3URL = t3Dir.appendingPathComponent("index.dat")
+            func t3Store(_ tag: String, _ n: Int) -> IndexStore {
+                let s = IndexStore()
+                let d = Array("/tmp/t3".utf8)
+                d.withUnsafeBufferPointer { _ = s.addDir($0.baseAddress!, $0.count) }
+                for i in 0..<n {
+                    let name = "\(tag)-\(i).dat"
+                    let nb = Array(name.utf8), lb = Array(name.lowercased().utf8)
+                    nb.withUnsafeBufferPointer { a in lb.withUnsafeBufferPointer { b in
+                        s.appendEntry(name: a.baseAddress!, nameLen: a.count,
+                                      lower: b.baseAddress!, lowerLen: b.count,
+                                      dir: 0, flag: 0, size: 0, mtime: 0)
+                    } }
+                }
+                return s
+            }
+            let smallStore = t3Store("small", 3)
+            let bigStore = t3Store("big", 5)
+            // 同一 URL 上连续两次保存必须各用自己的 tmp，且不残留 tmp
+            let e1 = IndexSaveQueue.advance(), e2 = IndexSaveQueue.advance()
+            let s1 = IndexSaveQueue.perform(store: smallStore, url: t3URL, gen: e1)
+            let s2 = IndexSaveQueue.perform(store: bigStore, url: t3URL, gen: e2)
+            check("T3 串行保存成功且唯一 tmp 不残留",
+                  s1 == nil && s2 == nil
+                  && (try? FileManager.default.contentsOfDirectory(atPath: t3Dir.path))?
+                      .filter { $0.hasPrefix("index.dat.tmp") }.isEmpty == true)
+            check("T3 generation 递增且旧代被识别为过期", e2 == e1 + 1 && !IndexSaveQueue.isCurrent(e1))
+            check("T3 旧 generation 的保存不会回退更新的索引",
+                  IndexSaveQueue.perform(store: smallStore, url: t3URL, gen: e1) == nil
+                  && IndexPersistence.load(from: t3URL)?.count == bigStore.count)
+            // N 路并发入队 + 同步退出保存共用一条串行队列，最终必须是当前代的那份
+            let enqueueGen = IndexSaveQueue.advance()
+            let enqueueGroup = DispatchGroup()
+            var enqueueErrors: [String] = []
+            let errLock = NSLock()
+            for k in 0..<8 {
+                enqueueGroup.enter()
+                IndexSaveQueue.enqueue(store: k % 2 == 0 ? smallStore : bigStore,
+                                        url: t3URL, gen: enqueueGen) { err in
+                    if let err { errLock.lock(); enqueueErrors.append(err); errLock.unlock() }
+                    enqueueGroup.leave()
+                }
+            }
+            _ = enqueueGroup.wait(timeout: .now() + 20)
+            let syncErr = IndexSaveQueue.performSync(store: bigStore, url: t3URL, gen: enqueueGen)
+            check("T3 并发入队/退出保存不冲突且结果一致",
+                  enqueueErrors.isEmpty && syncErr == nil
+                  && IndexPersistence.load(from: t3URL)?.count == bigStore.count)
+            // 退出保存在过期代数上不得覆盖新一代
+            let latestGen = IndexSaveQueue.advance()
+            check("T3 退出保存的 generation 检查拦下旧代",
+                  IndexSaveQueue.performSync(store: smallStore, url: t3URL, gen: enqueueGen) == nil
+                  && IndexSaveQueue.isCurrent(latestGen)
+                  && IndexPersistence.load(from: t3URL)?.count == bigStore.count)
+            try? FileManager.default.removeItem(at: t3Dir)
+
+            // 2) 大小写折叠 / token 切分 / 隐藏项契约，与截断后禁用增量收敛
+            check("T3 折叠与查询归一化统一（ASCII/非 ASCII/空白）",
+                  IndexFold.normalizeQuery("  ÄBC\tXYZ ") == "äbc\txyz"
+                  && IndexFold.tokens("  a  Bc\tD ") == ["a", "Bc", "D"]
+                  && IndexFold.tokens("报告 2026") == ["报告", "2026"])
+            var foldScratch = [UInt8]()
+            let mixed = Array("ÄBC.XYZ".utf8)
+            let folded = IndexFold.normalizeQuery("ÄBC.XYZ")
+            mixed.withUnsafeBufferPointer { mb in
+                IndexFold.foldBytes(mb.baseAddress!, mb.count, scratch: &foldScratch) { p, n in
+                    check("T3 索引构建的大小写折叠 = 查询归一化", String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self) == folded)
+                }
+            }
+            check("T3 隐藏项契约与查询一致（点开头 token / flags）",
+                  IndexFold.queryWantsHidden("config .env")
+                  && !IndexFold.queryWantsHidden("config env")
+                  && Array(".env".utf8).withUnsafeBufferPointer { IndexFold.isHiddenName($0.baseAddress!, $0.count) }
+                  && IndexFold.hides(flags: EntryFlag.hidden, showHidden: false)
+                  && !IndexFold.hides(flags: EntryFlag.hidden, showHidden: true))
+
+            let contract = IndexStore()
+            let dirBytes = Array("/tmp/t3".utf8)
+            dirBytes.withUnsafeBufferPointer { _ = contract.addDir($0.baseAddress!, $0.count) }
+            for (name, hidden) in [("ÄBC-report.txt", false), (".ABC-report.txt", true), ("abc-report.txt", false)] {
+                let nb = Array(name.utf8)
+                var scratch = [UInt8]()
+                nb.withUnsafeBufferPointer { p in
+                    IndexFold.foldBytes(p.baseAddress!, p.count, scratch: &scratch) { lo, ln in
+                        contract.appendEntry(name: p.baseAddress!, nameLen: p.count,
+                                             lower: lo, lowerLen: ln, dir: 0,
+                                             flag: hidden ? EntryFlag.hidden : 0, size: 0, mtime: 0)
+                    }
+                }
+            }
+            let contractHit = contract.search(query: "  ABC-REPORT.txt  ", showHidden: false, limit: 50)
+            let contractHidden = contract.search(query: "report", showHidden: true, limit: 50)
+            check("T3 索引项折叠后搜索命中（搜索与构建同一套规则）",
+                  contractHit.hits.count == 1
+                  && contract.name(at: Int(contractHit.hits[0])) == "abc-report.txt"
+                  && contractHidden.hits.count == 3)
+            check("T3 增量收敛条件：隐藏策略变了必须全量重算",
+                  !SearchPolicy.canReuse(previousResults: contractHit.hits, previousQuery: "abc-report.txt",
+                                          previousTruncated: false, previousHidden: false, hidden: true,
+                                          tokenCount: 1, normalizedQuery: "abc-report.txt"))
+            check("T3 增量收敛条件：截断后必须全量重算",
+                  !SearchPolicy.canReuse(previousResults: contractHit.hits, previousQuery: "abc",
+                                          previousTruncated: true, previousHidden: false, hidden: false,
+                                          tokenCount: 1, normalizedQuery: "abcd")
+                  && SearchPolicy.canReuse(previousResults: contractHit.hits, previousQuery: "abc",
+                                           previousTruncated: false, previousHidden: false, hidden: false,
+                                           tokenCount: 1, normalizedQuery: "abcd"))
+            // 造一个超过 20000 命中的存储：截断后继续输入仍要能命中截断线外的项
+            let capped = t3Store("x", SearchPolicy.hitCap + 5)
+            let q1 = capped.search(query: "x", showHidden: true, limit: 500)
+            let q1Context = SearchContext(results: q1.hits, query: "x", truncated: q1.truncated, hidden: true)
+            let q2 = capped.search(query: "x", showHidden: true, context: q1Context, limit: 500)
+            check("T3 超 20000 命中标记候选池截断", q1.truncated && q1.hits.count == 500)
+            check("T3 截断后继续输入不受旧候选池限制",
+                  q2.hits.count == 500 && q2.truncated)
+            check("T3 截断上下文传给收敛判定被拒绝",
+                  !SearchPolicy.canReuse(previousResults: q1.hits, previousQuery: "x",
+                                          previousTruncated: q1Context.truncated,
+                                          previousHidden: q1Context.hidden, hidden: true,
+                                          tokenCount: 1, normalizedQuery: "x-"))
+
+            // 3) FSWatcher：分批补发 / pathBlocked 及时刷新 / stop() 后旧定时器不触发
+            let fw = FSWatcher()
+            var fwBatches: [[String]] = []
+            fw.onChange = { dirs in fwBatches.append(dirs) }
+            fw.start(roots: ["/tmp"])
+            let base = "/tmp/mf-t3-fswatcher"
+            let fwPaths = (0..<205).map { base + "/d\($0)" }
+            fw.debugInject(fwPaths)
+            check("T3 FSWatcher 挂起超过 80 个目录", fw.debugPendingCount == 205 && fw.debugHasWorkItem)
+            fw.debugFlush()
+            check("T3 FSWatcher 首批最多 80 个目录", fwBatches.count == 1 && fwBatches[0].count == 80)
+            // 剩下的批次逐次同步落地，不依赖 0.05s 定时器的调度时序
+            var drainGuard = 0
+            while fw.debugHasWorkItem && drainGuard < 10 {
+                fw.debugFlush()
+                drainGuard += 1
+            }
+            check("T3 FSWatcher 超过 80 个目录分批补发不丢",
+                  fw.debugPendingCount == 0 && fwBatches.reduce(0) { $0 + $1.count } == 205
+                  && Set(fwBatches.flatMap { $0 }) == Set(fwPaths))
+            // 闸门刷新：挂起中的 blocked 路径立刻清掉，不等旧定时器
+            fw.debugInject([base + "/allowed", base + "/blocked"])
+            fw.pathBlocked = { $0.hasSuffix("/blocked") }
+            var gateGuard = 0
+            while fw.debugHasWorkItem && gateGuard < 5 {
+                fw.debugFlush()
+                gateGuard += 1
+            }
+            check("T3 pathBlocked 刷新立即清挂起并取消旧定时器",
+                  fw.debugPendingCount == 0
+                  && fwBatches.last == [base + "/allowed"]
+                  && !fwBatches.flatMap({ $0 }).contains(base + "/blocked"))
+            // stop() 之后旧代回调 / 旧定时器一律不得再触发 onChange
+            fw.pathBlocked = nil
+            fw.debugInject([base + "/after"])
+            let beforeStop = fwBatches.count
+            let oldEpoch = fw.debugEpoch
+            fw.stop()
+            check("T3 stop() 复位 pending 与 workItem 并换代",
+                  fw.debugPendingCount == 0 && !fw.debugHasWorkItem && fw.debugEpoch == oldEpoch + 1)
+            fw.debugInject([base + "/stale"])
+            fw.debugFlush()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            check("T3 stop() 后旧定时器/回调不触发 onChange", fwBatches.count == beforeStop)
+
+            // 4) force:true 重建与在跑重建串行/去重：决策层 + 真实忙态排队
+            let forceScratch = AppModel()
+            forceScratch.persistIndexEnabled = false
+            forceScratch.persistSettingsEnabled = false
+            forceScratch.protectedGuideEnabled = false
+            try? FileManager.default.createDirectory(atPath: "/tmp/mf-selftest-root", withIntermediateDirectories: true)
+            forceScratch.updateRoots(["/tmp/mf-selftest-root"])
+            forceScratch.reindex(showProgress: false)
+            let forceSeq = forceScratch.rebuildSeq
+            forceScratch.reindex(showProgress: true, force: true)
+            forceScratch.reindex(showProgress: true, force: true)
+            check("T3 force 重建在忙态排队而非并发",
+                  forceScratch.isRebuilding && forceScratch.debugForceQueued
+                  && forceScratch.rebuildSeq == forceSeq)
+            check("T3 force 忙态时不启动第二个重建（generation 不递增）",
+                  AppModel.forceReindexDecision(isRebuilding: true, force: true, queued: false).startNow == false
+                  && AppModel.forceReindexDecision(isRebuilding: true, force: true, queued: false).queue == true)
+            check("T3 force 多次请求去重为一条",
+                  AppModel.forceReindexDecision(isRebuilding: true, force: true, queued: true).queue == false)
+            check("T3 空闲时普通重建不再排队 force",
+                  AppModel.forceReindexDecision(isRebuilding: false, force: false, queued: false).startNow)
+            check("T3 上一代结果不得交接给新一代",
+                  AppModel.shouldHandOffRebuild(generation: 1, captured: 1)
+                  && !AppModel.shouldHandOffRebuild(generation: 2, captured: 1))
 
             log.append("---- 结果：\(failed == 0 ? "全部通过" : "\(failed) 项失败") ----")
             try? log.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
