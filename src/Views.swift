@@ -120,7 +120,7 @@ struct SearchFieldView: NSViewRepresentable {
         f.drawsBackground = false
         f.focusRingType = .none
         f.font = .systemFont(ofSize: 15, weight: .regular)
-        f.placeholderString = "搜索文件与文件夹"
+        f.placeholderString = L("搜索文件与文件夹")
         f.usesSingleLineMode = true
         f.cell?.isScrollable = true
         f.lineBreakMode = .byClipping
@@ -199,8 +199,10 @@ struct ContentView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let showPane = model.showPreview && geo.size.width >= 1040 && !model.rows.isEmpty
-            let listWidth = geo.size.width - (showPane ? 300 : 0)
+            let previewRow = model.previewOverride ?? model.selectedRow
+            // 预览面板加宽到 372；窄窗自动收起阈值同步上调到 1100
+            let showPane = model.showPreview && geo.size.width >= 1100 && previewRow != nil
+            let listWidth = geo.size.width - (showPane ? 372 : 0)
             let nameWidth = min(320, max(170, (listWidth - 60) * 0.34))
 
             VStack(spacing: 0) {
@@ -211,8 +213,8 @@ struct ContentView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     if showPane {
                         verticalHairline
-                        PreviewPane(row: model.selectedRow)
-                            .frame(width: 300)
+                        PreviewPane(row: previewRow)
+                            .frame(width: 372)
                             .padding(.vertical, 10)
                             .padding(.trailing, 10)
                     }
@@ -256,11 +258,11 @@ struct ContentView: View {
                 Spacer(minLength: 12)
                 sortMenu
                 toolButton(model.showPreview ? "sidebar.right" : "sidebar.squares.right",
-                           hint: model.showPreview ? "隐藏预览面板 ⌘I" : "显示预览面板 ⌘I",
+                           hint: model.showPreview ? L("隐藏预览面板 ⌘I") : L("显示预览面板 ⌘I"),
                            active: model.showPreview) {
                     model.showPreview.toggle()
                 }
-                toolButton("slider.horizontal.3", hint: "索引设置 ⌘,", active: false) {
+                toolButton("slider.horizontal.3", hint: L("索引设置 ⌘,"), active: false) {
                     model.showSettings = true
                 }
             }
@@ -304,7 +306,7 @@ struct ContentView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help("清空 ⌘A 后按 Delete，或按 Esc")
+                .help(L("清空 ⌘A 后按 Delete，或按 Esc"))
             }
         }
         .padding(.horizontal, 10)
@@ -359,7 +361,7 @@ struct ContentView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("排序方式")
+        .help(L("排序方式"))
     }
 
     private var filterBar: some View {
@@ -412,12 +414,12 @@ struct ContentView: View {
                             .accessibilityAddTraits(.isButton)
                             .accessibilityAction { model.activate(row) }
                             .contextMenu {
-                                Button("打开") { model.activate(row) }
-                                Button("在访达中显示") { model.reveal(row) }
-                                Button("快速查看") { model.quickLookSelected() }
+                                Button(L("打开")) { model.activate(row) }
+                                Button(L("在访达中显示")) { model.reveal(row) }
+                                Button(L("快速查看")) { model.quickLookSelected() }
                                 Divider()
-                                Button("拷贝路径") { model.copyPath(row) }
-                                Button("拷贝此文件") { model.copyFile(row) }
+                                Button(L("拷贝路径")) { model.copyPath(row) }
+                                Button(L("拷贝此文件")) { model.copyFile(row) }
                             }
                     }
                 }
@@ -440,7 +442,7 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     ProgressView().controlSize(.mini)
                         .frame(width: 12, height: 12)
-                    Text("正在建立索引 · \(AppModel.grouped(model.scanned)) 项")
+                    Text(L("正在建立索引 · ") + "\(AppModel.grouped(model.scanned))" + L(" 项"))
                 }
                 .font(.system(size: 11))
                 .foregroundStyle(UI.secondary)
@@ -449,7 +451,7 @@ struct ContentView: View {
                     Circle()
                         .fill(Color(nsColor: .systemGreen))
                         .frame(width: 6, height: 6)
-                    Text(model.query.isEmpty ? "就绪" : "\(AppModel.grouped(model.rows.count)) 项结果")
+                    Text(model.query.isEmpty ? L("就绪") : "\(AppModel.grouped(model.rows.count))" + L(" 项结果"))
                         .font(.system(size: 11))
                         .foregroundStyle(UI.secondary)
                 }
@@ -458,15 +460,15 @@ struct ContentView: View {
             if model.truncated {
                 // 橙色之外再加图标，别让颜色成为唯一载体
                 Label(model.sortKey == .relevance
-                      ? "结果较多，补充关键词可缩小范围"
-                      : "结果较多，已按\(model.sortKey.title)排序前 \(AppModel.grouped(model.rows.count)) 条",
+                      ? L("结果较多，补充关键词可缩小范围")
+                      : L("结果较多，已按") + "\(model.sortKey.title)" + L("排序前 ") + "\(AppModel.grouped(model.rows.count))" + L(" 条"),
                       systemImage: "info.circle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(Color(nsColor: .systemOrange))
             }
 
             if model.hiddenAutoIncluded {
-                Text("查询以 . 开头，已包含隐藏项")
+                Text(L("查询以 . 开头，已包含隐藏项"))
                     .font(.system(size: 11))
                     .foregroundStyle(UI.tertiary)
             }
@@ -476,21 +478,21 @@ struct ContentView: View {
                     model.showSettings = true
                 } label: {
                     Label(model.protectedDeniedPaths.isEmpty
-                          ? "已跳过 \(model.protectedPrunedCount) 个受保护位置"
-                          : "\(model.protectedDeniedPaths.count) 个位置未授权，已跳过",
+                          ? L("已跳过 ") + "\(model.protectedPrunedCount)" + L(" 个受保护位置")
+                          : "\(model.protectedDeniedPaths.count)" + L(" 个位置未授权，已跳过"),
                           systemImage: "lock.shield")
                         .font(.system(size: 11))
                         .foregroundStyle(Color(nsColor: .systemOrange))
                 }
                 .buttonStyle(.plain)
-                .help("在设置「系统保护位置」中查看、授权或重新开启")
+                .help(L("在设置「系统保护位置」中查看、授权或重新开启"))
             }
 
             if model.sortKey != .relevance {
                 Button {
                     model.sortByRelevance()
                 } label: {
-                    Text("回到相关度")
+                    Text(L("回到相关度"))
                         .font(.system(size: 10.5))
                         .foregroundStyle(UI.secondary)
                         .padding(.horizontal, 6)
@@ -501,7 +503,7 @@ struct ContentView: View {
                         )
                 }
                 .buttonStyle(.plain)
-                .help("取消列排序，恢复相关度顺序")
+                .help(L("取消列排序，恢复相关度顺序"))
             }
 
             Spacer(minLength: 8)
@@ -512,7 +514,7 @@ struct ContentView: View {
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(UI.tertiary)
                 }
-                Text("\(AppModel.grouped(model.isIndexing ? model.scanned : model.indexCount)) 个条目")
+                Text("\(AppModel.grouped(model.isIndexing ? model.scanned : model.indexCount))" + L(" 个条目"))
                     .font(.system(size: 10.5, design: .monospaced))
                     .foregroundStyle(UI.tertiary)
             }
@@ -537,11 +539,11 @@ struct ProtectedGuideOverlay: View {
                     Image(systemName: "lock.shield.fill")
                         .font(.system(size: 22))
                         .foregroundStyle(Color.accentColor)
-                    Text("部分个人文件夹受系统保护")
+                    Text(L("部分个人文件夹受系统保护"))
                         .font(.system(size: 15, weight: .semibold))
                 }
 
-                Text("秒搜可以为以下位置建立文件名索引。你可以授权访问，也可以先跳过；跳过的位置会被持久记录，之后不会反复弹窗，可随时在「设置 › 系统保护位置」中重新开启。")
+                Text(L("秒搜可以为以下位置建立文件名索引。你可以授权访问，也可以先跳过；跳过的位置会被持久记录，之后不会反复弹窗，可随时在「设置 › 系统保护位置」中重新开启。"))
                     .font(.system(size: 12))
                     .foregroundStyle(.primary.opacity(0.78))
                     .fixedSize(horizontal: false, vertical: true)
@@ -568,13 +570,13 @@ struct ProtectedGuideOverlay: View {
                         .fill(Color.secondary.opacity(0.10))
                 )
 
-                Text("秒搜只在本机建立文件名索引，不上传任何文件内容。照片与音乐资料库默认整体跳过，可在设置中单独开启。")
+                Text(L("秒搜只在本机建立文件名索引，不上传任何文件内容。照片与音乐资料库默认整体跳过，可在设置中单独开启。"))
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 10) {
-                    Button("打开系统设置授予完全磁盘访问") {
+                    Button(L("打开系统设置授予完全磁盘访问")) {
                         model.guideOpenFDA()
                     }
                     .buttonStyle(.borderless)
@@ -582,12 +584,12 @@ struct ProtectedGuideOverlay: View {
 
                     Spacer()
 
-                    Button("暂时跳过") {
+                    Button(L("暂时跳过")) {
                         model.guideSkip()
                     }
                     .keyboardShortcut(.cancelAction)
 
-                    Button("授权访问并扫描") {
+                    Button(L("授权访问并扫描")) {
                         model.guideAllow()
                     }
                     .buttonStyle(.borderedProminent)
@@ -607,7 +609,7 @@ struct ProtectedGuideOverlay: View {
             .shadow(color: .black.opacity(0.25), radius: 30, y: 12)
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("系统保护位置访问说明")
+        .accessibilityLabel(L("系统保护位置访问说明"))
     }
 }
 
@@ -683,10 +685,10 @@ struct ColumnHeader: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            HeaderCell(title: "名称", key: .name, width: nameWidth, align: .leading)
-            HeaderCell(title: "位置", key: .path, width: nil, align: .leading)
-            HeaderCell(title: "大小", key: .size, width: UI.sizeColumn, align: .trailing)
-            HeaderCell(title: "修改时间", key: .date, width: UI.dateColumn, align: .trailing)
+            HeaderCell(title: L("名称"), key: .name, width: nameWidth, align: .leading)
+            HeaderCell(title: L("位置"), key: .path, width: nil, align: .leading)
+            HeaderCell(title: L("大小"), key: .size, width: UI.sizeColumn, align: .trailing)
+            HeaderCell(title: L("修改时间"), key: .date, width: UI.dateColumn, align: .trailing)
         }
         .font(.system(size: 10.5))
         .padding(.leading, 48)
@@ -727,8 +729,8 @@ private struct HeaderCell: View {
             hovered = h
             if h { NSCursor.pointingHand.set() } else { NSCursor.arrow.set() }
         }
-        .help(active ? "按\(title)排序（当前\(model.sortAscending ? "升序" : "降序")，点击反向）"
-                     : "按\(title)排序")
+        .help(active ? L("按") + "\(title)" + L("排序（当前") + (model.sortAscending ? L("升序") : L("降序")) + L("，点击反向）")
+                     : L("按") + "\(title)" + L("排序"))
     }
 
     @ViewBuilder
@@ -914,141 +916,9 @@ struct FileIconView: View {
 
 struct PreviewPane: View {
     let row: RowModel?
-    @Environment(\.colorScheme) private var scheme
-    @EnvironmentObject var model: AppModel
 
     var body: some View {
-        Group {
-            if let row {
-                detail(row)
-            } else {
-                placeholder
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(
-            RoundedRectangle(cornerRadius: UI.rPanel, style: .continuous)
-                .fill(UI.panel)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: UI.rPanel, style: .continuous)
-                .strokeBorder(UI.separator, lineWidth: 1)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: UI.rPanel, style: .continuous))
-    }
-
-    private func detail(_ row: RowModel) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 9) {
-                FileIconView(row: row, size: 22)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(row.name)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(UI.label)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                    Text(row.kindName)
-                        .font(.system(size: 11))
-                        .foregroundStyle(UI.secondary)
-                }
-                Spacer(minLength: 0)
-            }
-
-            FilePreviewBlock(row: row)
-
-            VStack(spacing: 0) {
-                metaLine("类型", row.kindName)
-                metaLine("大小", row.isDir ? "文件夹" : AppModel.readableSize(row.size))
-                metaLine("修改", ResultRow.dateString(row.mtime))
-            }
-
-            Text(row.path)
-                .font(.system(size: 10.5, design: .monospaced))
-                .foregroundStyle(UI.secondary)
-                .lineLimit(3)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .padding(6)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(Color.primary.opacity(scheme == .dark ? 0.07 : 0.045))
-                )
-
-            HStack(spacing: 8) {
-                Button {
-                    model.activate(row)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.up.forward.app").font(.system(size: 10))
-                        Text("打开").font(.system(size: 11, weight: .medium))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: UI.rControl, style: .continuous)
-                            .fill(Color.accentColor)
-                    )
-                    .foregroundStyle(Color.white)
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    model.reveal(row)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "folder").font(.system(size: 10.5))
-                        Text("访达").font(.system(size: 11))
-                    }
-                    .frame(width: 74, height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: UI.rControl, style: .continuous)
-                            .fill(Color.primary.opacity(0.08))
-                    )
-                    .foregroundStyle(UI.label)
-                }
-                .buttonStyle(.plain)
-                .help("在访达中显示 ⌘R")
-            }
-
-            Text("⌘Y 快速查看 · ⌘R 访达 · ⌘C 路径")
-                .font(.system(size: 10.5))
-                .foregroundStyle(UI.tertiary)
-
-            Spacer(minLength: 0)
-        }
-        .padding(12)
-    }
-
-    private var placeholder: some View {
-        VStack(spacing: 8) {
-            Spacer()
-            Image(systemName: "square.dashed")
-                .font(.system(size: 20, weight: .ultraLight))
-                .foregroundStyle(UI.quaternary)
-            Text("选中一项查看详情")
-                .font(.system(size: 11))
-                .foregroundStyle(UI.secondary)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
-        .padding(12)
-    }
-
-    private func metaLine(_ k: String, _ v: String) -> some View {
-        HStack(alignment: .top, spacing: 0) {
-            Text(k)
-                .font(.system(size: 11))
-                .foregroundStyle(UI.tertiary)
-                .frame(width: 36, alignment: .leading)
-            Text(v)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(UI.secondary)
-                .lineLimit(2)
-                .truncationMode(.middle)
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 3)
+        FilePreviewPane(row: row)
     }
 }
 
@@ -1066,19 +936,19 @@ struct EmptyState: View {
                 .font(.system(size: 26, weight: .ultraLight))
                 .foregroundStyle(UI.quaternary)
 
-            Text("输入文件名开始搜索")
+            Text(L("输入文件名开始搜索"))
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(UI.label)
                 .padding(.top, 12)
 
-            Text("空格分隔多个关键词 · 带 / 时按目录路径匹配")
+            Text(L("空格分隔多个关键词 · 带 / 时按目录路径匹配"))
                 .font(.system(size: 11))
                 .foregroundStyle(UI.secondary)
                 .padding(.top, 5)
 
             if !model.recentFiles.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("最近打开")
+                    Text(L("最近打开"))
                         .font(.system(size: 11))
                         .foregroundStyle(UI.tertiary)
                         .padding(.bottom, 3)
@@ -1095,17 +965,17 @@ struct EmptyState: View {
             }
 
             HStack(spacing: 14) {
-                hint("↑↓", "选择")
-                hint("⌥↑↓", "翻页")
-                hint("↵", "打开")
-                hint("⌘R", "访达")
-                hint("⌘Y", "快速查看")
-                hint("⌘I", "预览")
+                hint("↑↓", L("选择"))
+                hint("⌥↑↓", L("翻页"))
+                hint("↵", L("打开"))
+                hint("⌘R", L("访达"))
+                hint("⌘Y", L("快速查看"))
+                hint("⌘I", L("预览"))
             }
             .padding(.top, 24)
 
             if hotKey.enabled {
-                Text("任何时候按 \(hotKey.combo.display) 呼出或收起窗口")
+                Text(L("任何时候按 ") + "\(hotKey.combo.display)" + L(" 呼出或收起窗口"))
                     .font(.system(size: 11))
                     .foregroundStyle(UI.tertiary)
                     .padding(.top, 8)
@@ -1194,13 +1064,13 @@ struct RecentRow: View {
 
     private func relative(_ d: Date) -> String {
         let f = DateFormatter()
+        f.dateFormat = "HH:mm"
         if Calendar.current.isDateInToday(d) {
-            f.dateFormat = "今天 HH:mm"
+            return L("今天 ") + f.string(from: d)
         } else if Calendar.current.isDateInYesterday(d) {
-            f.dateFormat = "昨天 HH:mm"
-        } else {
-            f.dateFormat = "MM-dd HH:mm"
+            return L("昨天 ") + f.string(from: d)
         }
+        f.dateFormat = "MM-dd HH:mm"
         return f.string(from: d)
     }
 }
@@ -1214,7 +1084,7 @@ struct NoResult: View {
             Image(systemName: "questionmark.folder")
                 .font(.system(size: 24, weight: .ultraLight))
                 .foregroundStyle(UI.quaternary)
-            Text("没有找到「\(model.query.trimmingCharacters(in: .whitespaces))」")
+            Text(L("没有找到「") + "\(model.query.trimmingCharacters(in: .whitespaces))" + "」")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(UI.label)
                 .lineLimit(1)
@@ -1223,28 +1093,28 @@ struct NoResult: View {
                 .frame(maxWidth: 460)
 
             if model.isIndexing {
-                Text("索引仍在建立，结果可能不完整（\(AppModel.grouped(model.scanned)) 项）")
+                Text(L("索引仍在建立，结果可能不完整（") + "\(AppModel.grouped(model.scanned))" + L(" 项）"))
                     .font(.system(size: 11))
                     .foregroundStyle(UI.secondary)
                     .padding(.top, 6)
             } else if model.kindFilter != .all {
-                Button("在「全部」中重新搜索") { model.kindFilter = .all }
+                Button(L("在「全部」中重新搜索")) { model.kindFilter = .all }
                     .buttonStyle(.plain)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color.accentColor)
                     .padding(.top, 8)
             } else {
-                Text("只匹配文件名与目录路径，试试更短的关键词")
+                Text(L("只匹配文件名与目录路径，试试更短的关键词"))
                     .font(.system(size: 11))
                     .foregroundStyle(UI.secondary)
                     .padding(.top, 6)
             }
 
-            Button("重新扫描") { model.refreshIndex() }
+            Button(L("重新扫描")) { model.refreshIndex() }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .padding(.top, 14)
-                .accessibilityLabel("重新扫描全部文件夹")
+                .accessibilityLabel(L("重新扫描全部文件夹"))
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1287,32 +1157,32 @@ extension RowModel {
     }
 
     var kindName: String {
-        if isDir { return "文件夹" }
-        if ext.isEmpty { return "文件" }
+        if isDir { return L("文件夹") }
+        if ext.isEmpty { return L("文件") }
         switch ext {
         case "png", "jpg", "jpeg", "gif", "heic", "webp", "tiff", "bmp", "svg", "raw", "psd", "ico":
-            return "图像"
+            return L("图像")
         case "mov", "mp4", "mkv", "avi", "webm", "m4v", "flv":
-            return "视频"
+            return L("视频")
         case "mp3", "wav", "flac", "aac", "m4a", "aiff", "ogg":
-            return "音频"
+            return L("音频")
         case "pdf":
-            return "PDF 文档"
+            return L("PDF 文档")
         case "zip", "rar", "7z", "gz", "tar", "dmg", "iso", "bz2", "xz", "pkg":
-            return "压缩包"
+            return L("压缩包")
         case "app":
-            return "应用程序"
+            return L("应用程序")
         case "swift", "py", "js", "ts", "go", "rs", "c", "cpp", "h", "java", "kt", "sh",
              "rb", "php", "json", "yml", "yaml", "toml", "xml", "html", "css", "sql":
-            return "代码"
+            return L("代码")
         case "md", "txt", "log", "csv", "rtf", "doc", "docx", "pages", "epub":
-            return "文档"
+            return L("文档")
         case "xls", "xlsx", "numbers":
-            return "表格"
+            return L("表格")
         case "ppt", "pptx", "key":
-            return "演示文稿"
+            return L("演示文稿")
         default:
-            return ext.uppercased() + " 文件"
+            return ext.uppercased() + L(" 文件")
         }
     }
 }

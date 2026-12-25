@@ -33,7 +33,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
 
         let host = NSHostingController(rootView: SettingsView().environmentObject(model))
         let w = NSWindow(contentViewController: host)
-        w.title = "秒搜设置"
+        w.title = L("秒搜设置")
         w.styleMask = [.titled, .closable, .miniaturizable]
         w.titlebarAppearsTransparent = false
         w.titleVisibility = .visible

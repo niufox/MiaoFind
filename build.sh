@@ -8,9 +8,6 @@ BUILD="$ROOT/build"
 APP="$BUILD/MiaoFind.app"
 CONTENTS="$APP/Contents"
 SIGN_IDENTITY="MiaoFind Local Signing"
-# 开源版本默认使用占位 Bundle ID；打包自己的版本时可用环境变量覆盖：
-#   MIAOFIND_BUNDLE_ID=com.yourname.miaofind ./build.sh
-BUNDLE_ID="${MIAOFIND_BUNDLE_ID:-com.example.MiaoFind}"
 
 echo "==> 清理"
 rm -rf "$BUILD"
@@ -27,7 +24,7 @@ swiftc \
   -o "$CONTENTS/MacOS/MiaoFind"
 
 echo "==> 写入 Info.plist"
-cat > "$CONTENTS/Info.plist" <<PLIST
+cat > "$CONTENTS/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -35,7 +32,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
     <key>CFBundleName</key>           <string>MiaoFind</string>
     <key>CFBundleDisplayName</key>    <string>秒搜</string>
     <key>CFBundleExecutable</key>     <string>MiaoFind</string>
-    <key>CFBundleIdentifier</key>     <string>$BUNDLE_ID</string>
+    <key>CFBundleIdentifier</key>     <string>com.niufox.miaofind</string>
     <key>CFBundleVersion</key>        <string>1.0</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>CFBundlePackageType</key>    <string>APPL</string>
@@ -58,6 +55,30 @@ PLIST
 if [ -f "$ROOT/AppIcon.icns" ]; then
   cp "$ROOT/AppIcon.icns" "$CONTENTS/Resources/AppIcon.icns"
 fi
+
+echo "==> 写入英/俄本地化 InfoPlist"
+# 系统弹窗（文件夹授权、照片/音乐库等）与程序坞名称跟随系统语言，中文为默认
+mkdir -p "$CONTENTS/Resources/en.lproj" "$CONTENTS/Resources/ru.lproj"
+cat > "$CONTENTS/Resources/en.lproj/InfoPlist.strings" <<'EN'
+CFBundleDisplayName = "MiaoFind";
+NSDocumentsFolderUsageDescription = "MiaoFind reads file names and folder structure in Documents on this Mac only, to build a local search index. It never reads or uploads file contents.";
+NSDesktopFolderUsageDescription = "MiaoFind reads file names and folder structure on the Desktop on this Mac only, to build a local search index. It never reads or uploads file contents.";
+NSDownloadsFolderUsageDescription = "MiaoFind reads file names and folder structure in Downloads on this Mac only, to build a local search index. It never reads or uploads file contents.";
+NSRemovableVolumesUsageDescription = "MiaoFind reads file names and folder structure on external disks on this Mac only, to build a local search index. It never reads or uploads file contents.";
+NSNetworkVolumesUsageDescription = "MiaoFind reads file names and folder structure on network volumes on this Mac only, to build a local search index. It never reads or uploads file contents.";
+NSAppleMusicUsageDescription = "When you choose to index the Music library, MiaoFind only reads file names and folder structure for a local index. It does not use Apple Music services and uploads nothing.";
+NSPhotoLibraryUsageDescription = "MiaoFind does not use the Photos framework to read photo content. Only if you enable file-name indexing for the Photos library does it read file names and folder structure with folder access, and the library is skipped by default.";
+EN
+cat > "$CONTENTS/Resources/ru.lproj/InfoPlist.strings" <<'RU'
+CFBundleDisplayName = "MiaoFind";
+NSDocumentsFolderUsageDescription = "MiaoFind читает имена файлов и структуру папок в «Документах» только на этом Mac, чтобы построить локальный индекс поиска. Содержимое файлов не читается и не загружается.";
+NSDesktopFolderUsageDescription = "MiaoFind читает имена файлов и структуру папок на «Рабочем столе» только на этом Mac, чтобы построить локальный индекс поиска. Содержимое файлов не читается и не загружается.";
+NSDownloadsFolderUsageDescription = "MiaoFind читает имена файлов и структуру папок в «Загрузках» только на этом Mac, чтобы построить локальный индекс поиска. Содержимое файлов не читается и не загружается.";
+NSRemovableVolumesUsageDescription = "MiaoFind читает имена файлов и структуру папок на внешних дисках только на этом Mac, чтобы построить локальный индекс поиска. Содержимое файлов не читается и не загружается.";
+NSNetworkVolumesUsageDescription = "MiaoFind читает имена файлов и структуру папок на сетевых томах только на этом Mac, чтобы построить локальный индекс поиска. Содержимое файлов не читается и не загружается.";
+NSAppleMusicUsageDescription = "Если вы включите индексацию медиатеки «Музыка», MiaoFind прочитает только имена файлов и структуру папок для локального индекса. Сервисы Apple Music не используются, ничего не загружается.";
+NSPhotoLibraryUsageDescription = "MiaoFind не использует Photos framework для чтения содержимого фото. Только при включении индексации имён файлов медиатеки «Фото» он читает имена файлов и структуру папок в рамках доступа к папке; по умолчанию медиатека пропускается.";
+RU
 
 echo "==> 代码签名"
 # 优先使用稳定的本地自签证书：指定要求（DR）由证书叶子决定，覆盖安装后

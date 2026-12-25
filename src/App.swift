@@ -313,14 +313,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // 合成一个 kEventHotKeyPressed 投递到本进程事件目标，验证「事件 → 处理器 → 开关窗」链路
             let win = WindowKeeper.shared.mainWindow ?? NSApp.windows.first(where: { $0.canBecomeKey })
             check("拿到主窗口", win != nil)
-            log.append("INFO  窗口 isActive=\(NSApp.isActive) visible=\(win?.isVisible ?? false) key=\(win?.isKeyWindow ?? false) handler=\(hk.debugInstallStatus)")
+            log.append("INFO  窗口 isActive=" + "\(NSApp.isActive)" + " visible=" + "\(win?.isVisible ?? false)" + " key=" + "\(win?.isKeyWindow ?? false)" + " handler=" + "\(hk.debugInstallStatus)")
 
             // 先收起窗口，再触发热键 → 必须能唤出来（不依赖应用是否在前台）
             win?.orderOut(nil)
             _ = wait(timeout: 2) { (win?.isVisible ?? true) == false }
             hk.clearLastFired()
             let sendStatus = hk.postSyntheticHotKey()
-            log.append("INFO  SendEventToEventTarget 返回 \(sendStatus)")
+            log.append("INFO  SendEventToEventTarget 返回 " + "\(sendStatus)")
 
             let got = wait(timeout: 3) { hk.debugLastFired != nil }
             check("热键事件到达处理器", got)
@@ -336,7 +336,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             RunLoop.current.run(until: Date().addingTimeInterval(0.3))
             let stillVisible = win?.isVisible ?? false
             let frontmost = beforeSecond.isActive && beforeSecond.key
-            log.append("INFO  二次触发前 active=\(beforeSecond.isActive) key=\(beforeSecond.key) → 之后 visible=\(stillVisible)")
+            log.append("INFO  二次触发前 active=" + "\(beforeSecond.isActive)" + " key=" + "\(beforeSecond.key)" + " → 之后 visible=" + "\(stillVisible)")
             check("热键再触发：前台收起 / 后台保持", frontmost ? !stillVisible : stillVisible)
             if !stillVisible { AppDelegate.showMainWindow() }
             hk.clearLastFired()
@@ -488,7 +488,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let sw = NSApp.windows.first(where: { $0.title == "秒搜设置" }) {
                 check("设置窗 Esc 可关闭（关闭按钮等效键）",
                       sw.standardWindowButton(.closeButton)?.keyEquivalent == "\u{1b}")
-                log.append("INFO  设置窗 minSize=\(Int(sw.minSize.width))x\(Int(sw.minSize.height)) 当前内容高=\(Int(sw.contentLayoutRect.height))")
+                log.append("INFO  设置窗 minSize=" + "\(Int(sw.minSize.width))" + "x" + "\(Int(sw.minSize.height))" + " 当前内容高=" + "\(Int(sw.contentLayoutRect.height))")
                 // 最小尺寸交给 SwiftUI 按内容决定（不再写死 500×440），这里只确认没被写死
                 check("设置窗最小高度不再写死 440pt",
                       sw.minSize.height != 440 && sw.minSize.height <= sw.contentLayoutRect.height + 1)
@@ -637,10 +637,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             // FDA 探测必须无异常返回（自检环境通常为 false，只验证不崩、不弹窗）
             let fdaState = ProtectedGuard.fdaGranted()
-            log.append("INFO  FDA 探测结果：\(fdaState)")
+            log.append("INFO  FDA 探测结果：" + "\(fdaState)")
             check("FDA 无弹窗探测可执行", true)
 
             try? FileManager.default.removeItem(atPath: protRoot)
+
+            // MARK: 预览刷新：序号闸门 / 缓存键 / 实时属性 / 文本读取
+            var gate = PreviewLoadGate()
+            let t1 = gate.next(), t2 = gate.next()
+            check("预览加载序号递增", t1 == 1 && t2 == 2)
+            check("过期请求回调被拒绝、仅最后一次有效",
+                  !gate.isCurrent(t1) && gate.isCurrent(t2))
+
+            let d1 = Date(timeIntervalSince1970: 1_700_000_000)
+            let d2 = Date(timeIntervalSince1970: 1_700_000_100)
+            let k1 = PreviewMeta.cacheKey(path: "/tmp/a.png", size: 10, modified: d1)
+            let kSame = PreviewMeta.cacheKey(path: "/tmp/a.png", size: 10, modified: d1)
+            let kSize = PreviewMeta.cacheKey(path: "/tmp/a.png", size: 11, modified: d1)
+            let kMtime = PreviewMeta.cacheKey(path: "/tmp/a.png", size: 10, modified: d2)
+            check("预览缓存键稳定且随大小变化", k1 == kSame && k1 != kSize)
+            check("同名文件保存后 mtime 变化使缓存键失效", k1 != kMtime)
+
+            let pvRoot = (NSTemporaryDirectory() as NSString).appendingPathComponent("mf-preview-\(ProcessInfo.processInfo.processIdentifier)")
+            try? FileManager.default.createDirectory(atPath: pvRoot, withIntermediateDirectories: true)
+            let textPath = (pvRoot as NSString).appendingPathComponent("sample.txt")
+            let textBody = (0..<500).map { "line-\($0)" }.joined(separator: "\n")
+            try? textBody.write(toFile: textPath, atomically: true, encoding: .utf8)
+            let meta = PreviewMeta.fetch(path: textPath)
+            check("实时属性：存在且大小与写入一致", meta.exists && meta.size == Int64(textBody.utf8.count))
+            check("实时属性：修改时间可取", meta.modified != nil)
+            check("已删除文件实时属性标记不存在",
+                  !PreviewMeta.fetch(path: (pvRoot as NSString).appendingPathComponent("nope")).exists)
+
+            switch PreviewModel.readHead(url: URL(fileURLWithPath: textPath), size: meta.size) {
+            case .text(let ls):
+                check("文本预览读取开头行并限制行数", ls.first == "line-0" && ls.count <= 401)
+                check("超长文本给出「用默认应用打开全部」提示", ls.last?.contains("默认应用") == true)
+            default:
+                check("文本预览读取开头行", false)
+            }
+
+            let binPath = (pvRoot as NSString).appendingPathComponent("bin.dat")
+            FileManager.default.createFile(atPath: binPath, contents: Data([0x00, 0x01, 0x02, 0xFF]))
+            if case .binary = PreviewModel.readHead(url: URL(fileURLWithPath: binPath), size: 4) {
+                check("二进制文件不误判为文本", true)
+            } else { check("二进制文件不误判为文本", false) }
+
+            if case .missing = PreviewModel.readHead(
+                url: URL(fileURLWithPath: (pvRoot as NSString).appendingPathComponent("gone")), size: 0) {
+                check("读取已删除文件归类为 missing", true)
+            } else { check("读取已删除文件归类为 missing", false) }
+
+            let pngRow = RowModel(id: 1, name: "a.png", ext: "png", path: "/tmp/a.png",
+                                  parent: "/tmp", isDir: false, size: 1, mtime: d1)
+            let swiftRow = RowModel(id: 2, name: "b.swift", ext: "swift", path: "/tmp/b.swift",
+                                    parent: "/tmp", isDir: false, size: 1, mtime: d1)
+            let pdfRow = RowModel(id: 3, name: "c.pdf", ext: "pdf", path: "/tmp/c.pdf",
+                                  parent: "/tmp", isDir: false, size: 1, mtime: d1)
+            check("预览类型判定 图片/代码/PDF",
+                  PreviewKind.of(pngRow) == .image &&
+                  PreviewKind.of(swiftRow) == .text &&
+                  PreviewKind.of(pdfRow) == .pdf)
+
+            try? FileManager.default.removeItem(atPath: pvRoot)
 
             log.append("---- 结果：\(failed == 0 ? "全部通过" : "\(failed) 项失败") ----")
             try? log.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
@@ -658,7 +717,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let parts = args[j + 1].split(separator: "x").compactMap { Double($0) }
             if parts.count == 2 { forcedSize = NSSize(width: parts[0], height: parts[1]) }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.6) {
+        let initialDelay: TimeInterval = args.contains("--preview-file") ? 8.0 : 3.6
+        DispatchQueue.main.asyncAfter(deadline: .now() + initialDelay) {
             if self.model?.isIndexing == true {
                 var waited = 0.0
                 while self.model?.isIndexing == true, waited < 180 {
@@ -864,6 +924,87 @@ struct MiaoFindApp: App {
                     if args.contains("--protected-demo") {
                         model.debugSeedProtectedSkipped()
                     }
+                    // 调试截图：--preview-file <绝对路径> 直接在右侧预览指定文件（不依赖选中/索引）
+                    if let i = args.firstIndex(of: "--preview-file"), i + 1 < args.count {
+                        let p = args[i + 1]
+                        let url = URL(fileURLWithPath: p)
+                        let meta = PreviewMeta.fetch(path: p)
+                        let ext = url.pathExtension.lowercased()
+                        model.previewOverride = RowModel(
+                            id: -1,
+                            name: url.lastPathComponent,
+                            ext: ext,
+                            path: p,
+                            parent: url.deletingLastPathComponent().path,
+                            isDir: meta.isDir,
+                            size: meta.size,
+                            mtime: meta.modified ?? Date())
+                        model.protectedGuideEnabled = false
+                        model.protectedGuidePending = false
+                        model.debugSuppressAutoScan = true
+                        if args.contains("--preview-collapsed") {
+                            UserDefaults.standard.set(false, forKey: "MiaoFindPreviewDetailsExpanded")
+                        }
+                    }
+                    // 调试用：--preview-stress <结果文件> 异步验证快速切换/保存刷新/删除感知
+                    if let i = args.firstIndex(of: "--preview-stress"), i + 1 < args.count {
+                        let outPath = args[i + 1]
+                        model.protectedGuideEnabled = false
+                        model.protectedGuidePending = false
+                        model.debugSuppressAutoScan = true
+                        Task { @MainActor in
+                            var report: [String] = []
+                            let dir = (NSTemporaryDirectory() as NSString)
+                                .appendingPathComponent("mf-preview-stress-\(ProcessInfo.processInfo.processIdentifier)")
+                            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+                            func row(for path: String) -> RowModel {
+                                let url = URL(fileURLWithPath: path)
+                                let m = PreviewMeta.fetch(path: path)
+                                return RowModel(id: Int32.random(in: 1...Int32.max),
+                                                name: url.lastPathComponent, ext: "txt", path: path,
+                                                parent: url.deletingLastPathComponent().path,
+                                                isDir: false, size: m.size,
+                                                mtime: m.modified ?? Date())
+                            }
+                            let pm = PreviewModel.shared
+
+                            // 1) 模拟方向键快速连按 30 次：只接受最后一次结果
+                            var rapidRows: [RowModel] = []
+                            for n in 0..<30 {
+                                let p = (dir as NSString).appendingPathComponent("r\(n).txt")
+                                try? "MARKER-\(n)-BODY".write(toFile: p, atomically: true, encoding: .utf8)
+                                rapidRows.append(row(for: p))
+                            }
+                            for r in rapidRows { pm.load(r) }
+                            try? await Task.sleep(nanoseconds: 1_500_000_000)
+                            let rapidText = pm.lines.joined(separator: "\n")
+                            let rapidOK = rapidText.contains("MARKER-29") && !rapidText.contains("MARKER-0-BODY")
+                            report.append("rapid30_lastOnly=\(rapidOK)")
+
+                            // 2) 同路径原子保存（编辑器常见写法）后自动刷新
+                            let savePath = (dir as NSString).appendingPathComponent("save.txt")
+                            try? "SAVED-V1".write(toFile: savePath, atomically: true, encoding: .utf8)
+                            pm.load(row(for: savePath))
+                            try? await Task.sleep(nanoseconds: 900_000_000)
+                            try? "SAVED-V2-CHANGED".write(toFile: savePath, atomically: true, encoding: .utf8)
+                            try? await Task.sleep(nanoseconds: 1_600_000_000)
+                            let saveOK = pm.lines.joined().contains("SAVED-V2-CHANGED")
+                            report.append("atomicSave_refresh=\(saveOK)")
+
+                            // 3) 删除选中文件后进入 missing 态
+                            try? FileManager.default.removeItem(atPath: savePath)
+                            try? await Task.sleep(nanoseconds: 1_200_000_000)
+                            let deleteOK = pm.failure == .missing
+                            report.append("delete_missingState=\(deleteOK)")
+
+                            try? FileManager.default.removeItem(atPath: dir)
+                            let allOK = rapidOK && saveOK && deleteOK
+                            report.append("RESULT=\(allOK ? "PASS" : "FAIL")")
+                            try? report.joined(separator: "\n")
+                                .write(toFile: outPath, atomically: true, encoding: .utf8)
+                            exit(allOK ? 0 : 2)
+                        }
+                    }
                     // 调试用：--legacy-sort true 复现"只排相关度前 N 条"的旧行为（修复前后对比用）
                     if args.contains("--legacy-sort") {
                         model.legacySortPools = true
@@ -935,17 +1076,25 @@ struct MiaoFindApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(after: .appInfo) {
-                Button("重新扫描") { model.reindex(showProgress: true) }
+                Button(L("重新扫描")) { model.reindex(showProgress: true) }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
-                Button("设置…") { model.showSettings = true }
+                Button(L("设置…")) { model.showSettings = true }
                     .keyboardShortcut(",", modifiers: .command)
                 Divider()
-                Button("在访达中显示所选") { model.revealSelected() }
+                Button(L("在访达中显示所选")) { model.revealSelected() }
                     .keyboardShortcut("r", modifiers: [.command, .option])
-                Button("拷贝所选文件") { model.copySelectedFile() }
+                Button(L("拷贝所选文件")) { model.copySelectedFile() }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
-                Button("拷贝所选路径") { model.copySelectedPath() }
+                Button(L("拷贝所选路径")) { model.copySelectedPath() }
                     .keyboardShortcut("c", modifiers: [.command, .option])
+                Divider()
+                Menu(L("界面语言")) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Toggle(lang.nativeName, isOn: Binding(
+                            get: { L10n.current == lang },
+                            set: { on in if on { DispatchQueue.main.async { L10n.apply(lang) } } }))
+                    }
+                }
             }
         }
     }

@@ -437,9 +437,9 @@ enum IndexPersistence {
     /// 写盘：成功返回 nil，失败返回给用户看的原因（磁盘满 / 只读卷），不能只 NSLog
     static func save(_ store: IndexStore, to url: URL) -> String? {
         let n = store.count
-        guard n > 0 else { return "索引为空，未写入" }
+        guard n > 0 else { return L("索引为空，未写入") }
         let dc = store.dirCount
-        guard dc > 0 else { return "索引为空，未写入" }
+        guard dc > 0 else { return L("索引为空，未写入") }
 
         let flags = store.flags, sizes = store.sizes, mtimes = store.mtimes
         let dirIdx = store.dirIdx, nameStart = store.nameStart, dirStart = store.dirStart
@@ -449,7 +449,7 @@ enum IndexPersistence {
         let created = FileManager.default.createFile(atPath: tmp.path, contents: nil)
         guard created, let fh = try? FileHandle(forWritingTo: tmp) else {
             NSLog("[MiaoFind] createFile failed at %@ created=%d err=%@", tmp.path, created ? 1 : 0, String(describing: NSError(domain: NSPOSIXErrorDomain, code: Int(errno))))
-            return "无法创建索引文件（磁盘可能已满）"
+            return L("无法创建索引文件（磁盘可能已满）")
         }
 
         var header = Data()
@@ -461,7 +461,7 @@ enum IndexPersistence {
             try fh.write(contentsOf: header)
         } catch {
             try? FileManager.default.removeItem(at: tmp)
-            return "写入索引失败（磁盘可能已满）"
+            return L("写入索引失败（磁盘可能已满）")
         }
 
         var writeError: Error?
@@ -483,7 +483,7 @@ enum IndexPersistence {
         if writeError != nil {
             try? FileManager.default.removeItem(at: tmp)
             NSLog("[MiaoFind] write err %@", String(describing: writeError!))
-            return "写入索引失败（磁盘可能已满）"
+            return L("写入索引失败（磁盘可能已满）")
         }
 
         // 原子替换：replaceItemAt 失败时系统会把旧文件原样留下
@@ -497,7 +497,7 @@ enum IndexPersistence {
         } catch {
             try? FileManager.default.removeItem(at: tmp)
             NSLog("[MiaoFind] replace err %@", String(describing: error))
-            return "无法保存索引（磁盘可能已满或目录只读）"
+            return L("无法保存索引（磁盘可能已满或目录只读）")
         }
     }
 

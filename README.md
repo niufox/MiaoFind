@@ -3,7 +3,10 @@
 一个用 Swift + SwiftUI 写的原生文件搜索工具。不依赖 Spotlight / mdfind，自己建立索引、
 自己监听文件变化，敲键即出结果。
 
-从源码构建后运行 `build/MiaoFind.app`，也可以拷贝到 `/Applications`（详见下文）。
+已安装位置：`/Applications/秒搜.app`（也可直接从本目录的 `build/MiaoFind.app` 运行）
+
+界面：`screenshots/01-搜索结果-浅色.png`、`02-搜索结果-深色.png`、`03-空状态.png`、
+`04-无结果.png`、`05-窄窗口.png`。设计取舍与四视角评审记录见 `review/00-评审汇总.md`。
 
 ---
 
@@ -92,16 +95,19 @@ MiaoFind/
 │   ├── Store.swift      索引数据结构 + 搜索算法
 │   ├── Indexer.swift    fts 遍历器 + 索引落盘/读取
 │   ├── FSWatcher.swift  FSEvents 监听与防抖
-│   ├── Protected.swift  TCC 系统保护位置（桌面/文稿/音乐/照片图库等）判定与剪枝
 │   ├── Model.swift      状态编排（建索引、搜索、实时更新、设置）
 │   ├── Views.swift      主界面、结果行、空状态、状态栏
 │   ├── Preview.swift    预览面板（Quick Look 缩略图 / 文本摘录 / 音视频时长）
 │   ├── HotKey.swift     全局热键：组合键模型、注册/冲突检测、快捷键录制器
+│   ├── L10n.swift       界面语言（简体中文 / English / Русский）+ L() 查表，默认中文
+│   ├── L10nTable.swift  翻译表装配（Tr 结构 + 三块合并）
+│   ├── L10nTableA/B/C.swift  逐条译文（中文原文即 key，缺词回退中文）
 │   ├── Settings.swift        设置窗三页签（收录、快捷键、外观）
 │   └── SettingsWindow.swift 独立设置窗控制器（按页签调整高度）
 ├── build.sh             一键构建（swiftc + 组装 .app + 稳定证书/ad-hoc 签名）
 ├── scripts/
 │   └── create-signing-cert.sh  一次性生成本机稳定代码签名证书（TCC 授权跨版本保留）
+├── review/              多视角评审与设计施工单（竞品研究、项目经理、普通用户、Apple UI）
 ├── AppIcon.icns         应用图标
 └── build/MiaoFind.app   构建产物
 ```
@@ -158,7 +164,7 @@ cdhash；重新编译后 cdhash 变化，覆盖安装会被系统视为新身份
 
 找不到证书时仍回退 ad-hoc 签名并在构建日志中明确警告。注意：从旧的 ad-hoc 版本第一次
 换成稳定证书时，签名身份发生变化，**需要重新授权一次**（可先执行
-`tccutil reset All com.example.MiaoFind`（Bundle ID 以你构建时的 `BUNDLE_ID` 为准）清掉旧授权状态）；此后同证书的覆盖安装不再重复要求。
+`tccutil reset All com.niufox.miaofind` 清掉本 App 的旧授权状态）；此后同证书的覆盖安装不再重复要求。
 重置 TCC 时请始终带 Bundle ID，避免影响其他 App。
 
 ## 排除索引位置（黑名单）
@@ -228,6 +234,27 @@ cdhash；重新编译后 cdhash 变化，覆盖安装会被系统视为新身份
 （`com.apple.symbolichotkeys`），选中被占用的组合时直接提示并让你换一个。
 同理不能用的还有 `⌘Space`（Spotlight）、`⌃Space` / `⌃⌥Space`（切换输入法）、
 `⌃⌘Space`（表情与符号）。
+
+## 多语言（简体中文 / English / Русский）
+
+默认界面语言是**简体中文**。切换入口有两个：
+
+- 菜单栏「秒搜 › 界面语言 › 简体中文 / English / Русский」
+- `⌘,` →「外观」→「界面语言」
+
+切换后会提示重启，重启后界面、菜单、设置页整体切到新语言（窗口标题与菜单栏由系统在启动时读取，
+热更会留下半中半英的残影，所以直接重启最干净）。
+
+实现要点：
+
+- **中文原文就是 key**：`L("重新扫描")` 查表，查不到就回退中文，新增文案不会出现空白或英文遗漏。
+- 带变量的长句按片段查表再拼接（如 `L("结果较多，已按") + 排序名 + L("排序前 ")`），
+  中/英/俄语序不同也能拼顺。
+- 翻译表在 `src/L10nTableA/B/C.swift`（约 290 条），语言模型与 `L()` 在 `src/L10n.swift`。
+- 系统授权弹窗的说明文字由 `Contents/Resources/en.lproj|ru.lproj/InfoPlist.strings` 提供，
+  跟随系统语言，中文仍是 Info.plist 里的原文。
+- 调试：`--lang en` / `--lang ru` 可临时以指定语言启动，不写入偏好；`--selftest` 强制中文，
+  自检断言不受语言影响。
 
 ## 已知边界
 

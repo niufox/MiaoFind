@@ -26,11 +26,11 @@ enum SortKey: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .relevance: return "相关度"
-        case .name: return "名称"
-        case .date: return "修改时间"
-        case .size: return "大小"
-        case .path: return "路径"
+        case .relevance: return L("相关度")
+        case .name: return L("名称")
+        case .date: return L("修改时间")
+        case .size: return L("大小")
+        case .path: return L("路径")
         }
     }
     var symbol: String {
@@ -62,13 +62,13 @@ enum KindFilter: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .all: return "全部"
-        case .folder: return "文件夹"
-        case .document: return "文档"
-        case .image: return "图片"
-        case .code: return "代码"
-        case .media: return "音视频"
-        case .archive: return "压缩包"
+        case .all: return L("全部")
+        case .folder: return L("文件夹")
+        case .document: return L("文档")
+        case .image: return L("图片")
+        case .code: return L("代码")
+        case .media: return L("音视频")
+        case .archive: return L("压缩包")
         }
     }
     var symbol: String {
@@ -178,7 +178,7 @@ final class AppModel: ObservableObject {
     private(set) var rebuildSeq = 0
     /// 排除规则改了但还没重建
     @Published private(set) var needsRebuild: Bool = false
-    @Published private(set) var stage: String = "启动中"
+    @Published private(set) var stage: String = L("启动中")
     /// 扫描时打不开的目录（权限不足 / 外接盘没插），用于给明确提示，而不是只给 0 条
     @Published private(set) var unreachableRoots: [String] = []
     /// 重建被拦下的原因（例如排除规则把收录范围整个剪掉）
@@ -211,6 +211,10 @@ final class AppModel: ObservableObject {
     @Published var protectedDemo: Bool = false
     /// 自检 / 调试环境关闭自动引导拦截（真实 App 默认开启）
     var protectedGuideEnabled = true
+    /// 调试截图用：右侧预览直接展示指定文件（不依赖列表选中与索引）
+    @Published var previewOverride: RowModel?
+    /// 调试截图用：抑制启动后的自动重建，避免 snapshot 等待扫描
+    var debugSuppressAutoScan = false
     @Published private(set) var recentFiles: [RecentFile] = []
     @Published private(set) var recentQueries: [String] = []
     @Published var sortKey: SortKey = .relevance {
@@ -505,7 +509,7 @@ final class AppModel: ObservableObject {
                 settings.showHidden = false
                 persistSettings()
             }
-            stage = "就绪"
+            stage = L("就绪")
             if let bg = settings.backgroundPath, Self.stableBackgroundPath(bg) != bg {
                 settings.backgroundPath = Self.stableBackgroundPath(bg)
                 persistSettings()
@@ -654,11 +658,11 @@ final class AppModel: ObservableObject {
             // 系统保护闸门（未授权默认剪枝 / 用户跳过 / 图库包）：给出可操作的明确原因
             for p in gate.prefixes {
                 if p == root || root.hasPrefix(p + "/") {
-                    return "系统保护位置「\(AppModel.tildePath(p))」当前被跳过，不会收录；可在设置「系统保护位置」中授权后重新扫描。"
+                    return L("系统保护位置「") + "\(AppModel.tildePath(p))" + L("」当前被跳过，不会收录；可在设置「系统保护位置」中授权后重新扫描。")
                 }
             }
             for pat in gate.namePatterns where globMatch(pat, rootName) {
-                return "系统保护的资料库类型「\(pat)」默认不索引内部；如需收录，请在设置「系统保护位置」中开启并授予完全磁盘访问。"
+                return L("系统保护的资料库类型「") + "\(pat)" + L("」默认不索引内部；如需收录，请在设置「系统保护位置」中开启并授予完全磁盘访问。")
             }
 
             for (index, rule) in (excludes + systemRules).enumerated() {
@@ -669,13 +673,13 @@ final class AppModel: ObservableObject {
                     let p = Exclusion.normalizePath(t)
                     if p == root || root.hasPrefix(p + "/") {
                         return isSystem
-                            ? "系统默认规则「\(t)」覆盖了收录文件夹「\(root)」，这个文件夹不会被收录"
-                            : "排除规则「\(t)」把收录文件夹「\(root)」整个排除了"
+                            ? L("系统默认规则「") + "\(t)" + L("」覆盖了收录文件夹「") + "\(root)" + L("」，这个文件夹不会被收录")
+                            : L("排除规则「") + "\(t)" + L("」把收录文件夹「") + "\(root)" + L("」整个排除了")
                     }
                 } else if globMatch(Exclusion.normalizeName(t), rootName) {
                     return isSystem
-                        ? "系统默认规则「\(t)」命中了收录文件夹「\(root)」的名字，这个文件夹不会被收录"
-                        : "排除规则「\(t)」命中了收录文件夹「\(root)」的名字"
+                        ? L("系统默认规则「") + "\(t)" + L("」命中了收录文件夹「") + "\(root)" + L("」的名字，这个文件夹不会被收录")
+                        : L("排除规则「") + "\(t)" + L("」命中了收录文件夹「") + "\(root)" + L("」的名字")
                 }
             }
         }
@@ -685,6 +689,9 @@ final class AppModel: ObservableObject {
     func reindex(showProgress: Bool = true, force: Bool = false) {
         // 忙态互斥：菜单、空结果页、设置页共用这一个入口，避免两次全盘扫描并行
         guard force || !isRebuilding else { return }
+
+        // 调试截图模式：不做启动自动重建（仅 --preview-file 时设置）
+        if debugSuppressAutoScan { return }
 
         // 首次遇到受保护位置：先在应用内说明，用户选择前不扫描、不触发系统弹窗
         if presentGuideIfNeeded() {
@@ -720,7 +727,7 @@ final class AppModel: ObservableObject {
         if showProgress {
             isIndexing = true
             scanned = 0
-            stage = "建立索引"
+            stage = L("建立索引")
         }
 
         // 进度节流：147 万条 × 每 5000 条一次 ≈ 294 次主线程唤醒，限量到 4 次/秒，避免重建时 UI 抖动
@@ -752,7 +759,7 @@ final class AppModel: ObservableObject {
                     self.lastRebuildCancelled = true
                     self.isRebuilding = false
                     self.isIndexing = false
-                    self.stage = "就绪"
+                    self.stage = L("就绪")
                     self.needsRebuild = true
                     self.rebuildSeq &+= 1
                     self.unreachableRoots = []
@@ -799,7 +806,7 @@ final class AppModel: ObservableObject {
                 self.isRebuilding = false
                 self.rebuildSeq &+= 1
                 self.isIndexing = false
-                self.stage = "就绪"
+                self.stage = L("就绪")
                 self.lastHits = []
                 self.lastQuery = ""
                 self.applySearchNow()

@@ -84,7 +84,7 @@ struct HotKeyCombo: Equatable, Codable {
         case kVK_F15: return "F15"; case kVK_F16: return "F16"
         case kVK_F17: return "F17"; case kVK_F18: return "F18"
         case kVK_F19: return "F19"; case kVK_F20: return "F20"
-        default: return "键 \(code)"
+        default: return L("键 ") + "\(code)"
         }
     }
 
@@ -123,22 +123,22 @@ enum SystemHotKeys {
 
     /// 符号热键 id → 人类可读名字（只列常见的）
     private static let names: [Int: String] = [
-        64: "Spotlight 搜索",
-        65: "访达「搜索这台 Mac」",
-        60: "选择上一个输入法",
-        61: "选择输入法菜单中的下一个输入法",
-        27: "访达「显示简介」",
-        32: "调度中心",
-        33: "调度中心：显示桌面",
-        34: "调度中心：应用窗口",
-        36: "调度中心：显示桌面",
-        79: "调度中心：向左移动空间",
-        80: "调度中心：向右移动空间",
-        98: "截图与录屏",
-        175: "听写",
-        179: "朗读所选内容",
-        181: "切换全键盘控制",
-        184: "打开／关闭缩放",
+        64: L("Spotlight 搜索"),
+        65: L("访达「搜索这台 Mac」"),
+        60: L("选择上一个输入法"),
+        61: L("选择输入法菜单中的下一个输入法"),
+        27: L("访达「显示简介」"),
+        32: L("调度中心"),
+        33: L("调度中心：显示桌面"),
+        34: L("调度中心：应用窗口"),
+        36: L("调度中心：显示桌面"),
+        79: L("调度中心：向左移动空间"),
+        80: L("调度中心：向右移动空间"),
+        98: L("截图与录屏"),
+        175: L("听写"),
+        179: L("朗读所选内容"),
+        181: L("切换全键盘控制"),
+        184: L("打开／关闭缩放"),
     ]
 
     private static var cache: [Entry]?
@@ -185,7 +185,7 @@ enum SystemHotKeys {
         // 表情与符号面板（不写在符号热键表里，由输入法模块处理）
         if combo.keyCode == UInt32(kVK_Space),
            combo.mods == UInt32(controlKey | cmdKey) {
-            return "表情与符号面板"
+            return L("表情与符号面板")
         }
         return nil
     }
@@ -216,10 +216,10 @@ final class HotKeyCenter: ObservableObject {
 
         var text: String {
             switch self {
-            case .disabled: return "已禁用；点程序坞图标可重新打开，或回到这里启用"
-            case .active: return "已生效"
-            case .failed: return "注册失败，该组合可能被其他 App 占用，请换一个"
-            case .conflict(let why): return "与系统快捷键「\(why)」冲突，请换一个组合"
+            case .disabled: return L("已禁用；点程序坞图标可重新打开，或回到这里启用")
+            case .active: return L("已生效")
+            case .failed: return L("注册失败，该组合可能被其他 App 占用，请换一个")
+            case .conflict(let why): return L("与系统快捷键「") + "\(why)" + L("」冲突，请换一个组合")
             }
         }
     }
@@ -382,13 +382,13 @@ final class HotKeyRecorderView: NSView {
 
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { "全局快捷键" }
+    override func accessibilityLabel() -> String? { L("全局快捷键") }
     override func accessibilityValue() -> Any? {
-        guard let combo else { return "未设置" }
+        guard let combo else { return L("未设置") }
         return combo.display
     }
     override func accessibilityHelp() -> String? {
-        "按一下开始录制，然后按下组合键；按删除键清空组合键并停用全局热键"
+        L("按一下开始录制，然后按下组合键；按删除键清空组合键并停用全局热键")
     }
     override func accessibilityPerformPress() -> Bool {
         guard !isDisabled else { return false }
@@ -467,7 +467,7 @@ final class HotKeyRecorderView: NSView {
         let text: String
         let attrs: [NSAttributedString.Key: Any]
         if recording {
-            text = "按下组合键…"
+            text = L("按下组合键…")
             attrs = [.font: NSFont.systemFont(ofSize: 11.5),
                      .foregroundColor: NSColor.secondaryLabelColor]
         } else if let c = combo {
@@ -475,7 +475,7 @@ final class HotKeyRecorderView: NSView {
             attrs = [.font: NSFont.monospacedSystemFont(ofSize: 13, weight: .semibold),
                      .foregroundColor: NSColor.labelColor]
         } else {
-            text = "已禁用"
+            text = L("已禁用")
             attrs = [.font: NSFont.systemFont(ofSize: 11.5),
                      .foregroundColor: NSColor.tertiaryLabelColor]
         }
@@ -531,6 +531,6 @@ struct MiniToggle: View {
         }
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.14), value: isOn)
-        .help(isOn ? "点击禁用全局热键" : "点击启用全局热键")
+        .help(isOn ? L("点击禁用全局热键") : L("点击启用全局热键"))
     }
 }
