@@ -753,6 +753,81 @@ private struct HeaderCell: View {
 
 // MARK: - 结果行
 
+/// 结果与 `IndexStore.search` 一致的查询切分规则：
+/// 转小写、去首尾空白、按空格切分、过滤空 token 与含 `/` 的路径 token。
+/// 注意不能用 `.diacriticInsensitive` 高亮：索引是按 `lowercased()` 的 UTF-8 字节匹配的，
+/// 而 Foundation 的重音不敏感匹配会把多个组合字符并成一段甚至跨子范围吞掉后续字符，
+/// 导致高亮范围与搜索命中范围不一致，也可能让游标原地不动而卡死。
+func highlightTokens(for query: String) -> [String] {
+    let q = query.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    return q.split(separator: " ").map(String.init).filter { !$0.isEmpty && !$0.contains("/") }
+}
+
+/// 计算高亮片段：每轮严格前进（upperBound > cursor），且所有切片夹取在 row.name 范围内。
+/// 逐 token 取最靠前的命中，再按贪心不重叠方式合并；与搜索命中同一套大小写/切分规则。
+func highlightPieces(name: String, tokens: [String]) -> [(String, Bool)] {
+    guard !tokens.isEmpty else { return [(name, false)] }
+    let lower = name.lowercased()
+    let endUTF8 = lower.utf8.count
+    // 先按 Unicode 标量映射 lower 与 name 的边界，保证切回原名时按字节偏移精确对齐
+    var scalarPairs: [(lowerUTF8: Int, nameUTF8: Int)] = []
+    var lowerOff = 0, nameOff = 0
+    for (li, ni) in zip(lower.unicodeScalars, name.unicodeScalars) {
+        scalarPairs.append((lowerOff, nameOff))
+        lowerOff += li.utf8.count
+        nameOff += ni.utf8.count
+    }
+    scalarPairs.append((lowerOff, nameOff))
+
+    func piece(from utf8: Range<Int>) -> String {
+        guard utf8.lowerBound < utf8.upperBound, utf8.upperBound <= endUTF8,
+              utf8.lowerBound >= 0 else { return "" }
+        let lo = scalarPairs.firstIndex { $0.lowerUTF8 >= utf8.lowerBound } ?? scalarPairs.count - 1
+        let hi = scalarPairs.firstIndex { $0.lowerUTF8 >= utf8.upperBound } ?? scalarPairs.count - 1
+        let nlo = scalarPairs[lo].nameUTF8
+        let nhi = scalarPairs[hi].nameUTF8
+        let s = name.utf8.index(name.utf8.startIndex, offsetBy: nlo)
+        let e = name.utf8.index(name.utf8.startIndex, offsetBy: nhi)
+        return String(decoding: name.utf8[s..<e], as: UTF8.self)
+    }
+
+    // 在 lower 的 UTF-8 字节上做贪心扫描：与 IndexStore 的 byteContains 同一套大小写规则，
+    // 每轮选所有 token 中最靠前的命中，并强制 upperBound > cursor，绝不原地打转或越界。
+    let lb = Array(lower.utf8)
+    var hits: [Range<Int>] = []
+    var cursor = 0
+    while cursor < endUTF8 {
+        var best: Range<Int>? = nil
+        for t in tokens {
+            let tb = Array(t.utf8)
+            guard !tb.isEmpty, tb.count <= endUTF8 - cursor else { continue }
+            var off = cursor
+            let last = endUTF8 - tb.count
+            while off <= last {
+                if lb[off] == tb[0] && Array(lb[off..<(off + tb.count)]) == tb {
+                    let r = off..<(off + tb.count)
+                    if best == nil || r.lowerBound < best!.lowerBound { best = r }
+                    break
+                }
+                off += 1
+            }
+        }
+        guard let r = best, r.upperBound > cursor, r.lowerBound >= cursor, r.upperBound <= endUTF8 else { break }
+        hits.append(r)
+        cursor = r.upperBound
+    }
+
+    var pieces: [(String, Bool)] = []
+    var pos = 0
+    for r in hits {
+        if r.lowerBound > pos { pieces.append((piece(from: pos..<r.lowerBound), false)) }
+        pieces.append((piece(from: r), true))
+        pos = r.upperBound
+    }
+    if pos < endUTF8 { pieces.append((piece(from: pos..<endUTF8), false)) }
+    return pieces
+}
+
 struct ResultRow: View {
     let row: RowModel
     let query: String
@@ -812,33 +887,7 @@ struct ResultRow: View {
     }
 
     private var highlightedName: Text {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        let tokens = q.split(separator: " ").map(String.init).filter { !$0.isEmpty && !$0.contains("/") }
-        guard !tokens.isEmpty else {
-            var plain = AttributedString(row.name)
-            plain.font = .system(size: 12)
-            return Text(plain)
-        }
-        var pieces: [(String, Bool)] = []
-        var cursor = row.name.startIndex
-        while cursor < row.name.endIndex {
-            var hitRange: Range<String.Index>? = nil
-            for t in tokens {
-                if let r = row.name.range(of: t, options: [.caseInsensitive, .diacriticInsensitive],
-                                          range: cursor..<row.name.endIndex) {
-                    if hitRange == nil || r.lowerBound < hitRange!.lowerBound { hitRange = r }
-                }
-            }
-            guard let r = hitRange else {
-                pieces.append((String(row.name[cursor...]), false))
-                break
-            }
-            if r.lowerBound > cursor {
-                pieces.append((String(row.name[cursor..<r.lowerBound]), false))
-            }
-            pieces.append((String(row.name[r]), true))
-            cursor = r.upperBound
-        }
+        let pieces = highlightPieces(name: row.name, tokens: highlightTokens(for: query))
         guard pieces.contains(where: { $0.1 }) else {
             var plain = AttributedString(row.name)
             plain.font = .system(size: 12)

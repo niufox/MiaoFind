@@ -642,6 +642,112 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             try? FileManager.default.removeItem(atPath: protRoot)
 
+            // MARK: T1 高亮边界与查询 token 契约
+            // token 切分必须与 IndexStore.search 完全一致（小写、去首尾空白/换行、按空格切、过滤空与路径 token）
+            let tokenCases: [(String, [String])] = [
+                ("  Report  Final ", ["report", "final"]),
+                ("\n 报告\t", ["报告"]),
+                ("a/b  cd", ["cd"]),
+                ("///   ", []),
+                ("  A   A  ", ["a", "a"]),
+                ("e\u{301}  a\u{301}", ["e\u{301}", "a\u{301}"]),
+            ]
+            for (q, want) in tokenCases {
+                check("高亮 token 契约 [\(q.debugDescription)]",
+                      highlightTokens(for: q) == want)
+                // 与 IndexStore.search 的切分/大小写规则逐条对齐
+                let qLower = q.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+                let storeTokens = qLower.split(separator: " ").map { Array($0.utf8) }
+                    .filter { !$0.isEmpty && !$0.contains(UInt8(ascii: "/")) }
+                check("高亮 token 与 IndexStore.search 一致 [\(q.debugDescription)]",
+                      highlightTokens(for: q).map { Array($0.utf8) } == storeTokens)
+            }
+
+            // 相同查询/文件名组合：不崩、不死循环、高亮片段拼回原名、且每轮前进
+            let hlNames = [
+                "Report_final.txt", "REPORT 2024.pdf", "报告 最终版.md",
+                "Cafe\u{301} Report.txt", "\u{301} Report.txt", "e\u{301}xample report",
+                "a\u{301}\u{301}b report", "😀Report🎉.png", "日本語 报告.txt",
+                "one  two   three.txt", "a/b/report.txt", "report report report",
+                "\u{301}\u{301}\u{301}", "",
+            ]
+            let hlQueries = [
+                "report", "REPORT", "Report", "a\u{301}", "\u{301}", "e", "a",
+                "报告", "😀", "🎉", "one three", "report report", "  report  ",
+                "a/b", "///", "  ", "zzz", "",
+            ]
+            // 与 IndexStore.search 共用 UTF-8 字节判定，避免 String.contains 的字形簇语义误判
+            func bytesContain(_ hay: [UInt8], _ needle: [UInt8]) -> Bool {
+                guard !needle.isEmpty, needle.count <= hay.count else { return false }
+                var off = 0
+                while off + needle.count <= hay.count {
+                    if Array(hay[off..<(off + needle.count)]) == needle { return true }
+                    off += 1
+                }
+                return false
+            }
+            var hlChecked = 0
+            var hlBad = 0
+            for name in hlNames {
+                for q in hlQueries {
+                    hlChecked += 1
+                    let tokens = highlightTokens(for: q)
+                    let pieces = highlightPieces(name: name, tokens: tokens)
+                    // 片段必须无缝拼回原名、无空片段（空文件名允许单一空片段）
+                    if pieces.map({ $0.0 }).joined() != name
+                        || (!name.isEmpty && pieces.contains(where: { $0.0.isEmpty })) {
+                        hlBad += 1
+                    }
+                    // 高亮片段齐全时，每段必须真的包含某个 token（小写 UTF-8 命中）
+                    let lowerName = name.lowercased()
+                    let lowerNameBytes = Array(lowerName.utf8)
+                    var hitCursor = 0
+                    for (text, hit) in pieces where hit {
+                        let lowerText = text.lowercased()
+                        guard tokens.contains(where: { !$0.isEmpty && bytesContain(Array(lowerText.utf8), Array($0.utf8)) }) else {
+                            hlBad += 1
+                            continue
+                        }
+                        // 命中片段必须位于 lowerName 且严格位于游标之后（前进保证）
+                        let tb = Array(lowerText.utf8)
+                        if !bytesContain(Array(lowerNameBytes[min(hitCursor, lowerNameBytes.count)...]), tb) {
+                            hlBad += 1
+                        } else {
+                            // 命中结束位置必须在游标之后
+                            var found = false
+                            var off = hitCursor
+                            while off + tb.count <= lowerNameBytes.count {
+                                if Array(lowerNameBytes[off..<(off + tb.count)]) == tb {
+                                    hitCursor = off + tb.count
+                                    found = true
+                                    break
+                                }
+                                off += 1
+                            }
+                            if !found { hlBad += 1 }
+                        }
+                    }
+                    // 若搜索命中（所有 token 都在 lowerName 的 UTF-8 中），高亮必须至少有一处
+                    let searchHit = !tokens.isEmpty && tokens.allSatisfy { bytesContain(lowerNameBytes, Array($0.utf8)) }
+                    if searchHit && !pieces.contains(where: { $0.1 }) { hlBad += 1 }
+                    if !searchHit && pieces.contains(where: { $0.1 }) { hlBad += 1 }
+                }
+            }
+            check("高亮边界矩阵 \(hlChecked) 组不崩/不死循环且不越界（坏例 \(hlBad)）", hlBad == 0)
+
+            // 特定边界：组合重音 a+重音 与重复 token 的前进保证与命中范围
+            let accentPieces = highlightPieces(name: "a\u{301} report a\u{301}", tokens: ["a\u{301}"])
+            check("组合重音高亮只命中真实字节范围",
+                  accentPieces.map { "\($0.0):\($0.1)" } == ["a\u{301}:true", " report :false", "a\u{301}:true"])
+            let accentOnly = highlightPieces(name: "a\u{301} report", tokens: highlightTokens(for: "\u{301}"))
+            check("只包含组合重音的查询产生精确字节高亮且不越界",
+                  accentOnly.map { "\($0.0):\($0.1)" } == ["a:false", "\u{301}:true", " report:false"])
+            let dupPieces = highlightPieces(name: "report report", tokens: ["report", "report"])
+            check("重复 token 贪心不重叠且每次前进",
+                  dupPieces.map { "\($0.0):\($0.1)" } == ["report:true", " :false", "report:true"])
+            let pathPieces = highlightPieces(name: "a/b/report.txt", tokens: highlightTokens(for: "a/b"))
+            check("含 / 的查询不产生高亮", !pathPieces.contains(where: { $0.1 }))
+
             // MARK: 预览刷新：序号闸门 / 缓存键 / 实时属性 / 文本读取
             var gate = PreviewLoadGate()
             let t1 = gate.next(), t2 = gate.next()
