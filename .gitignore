@@ -1,0 +1,17 @@
+# 构建产物
+build/
+*.app
+*.zip
+
+# macOS
+.DS_Store
+*.xcuserstate
+xcuserdata/
+
+# 本地索引与运行数据
+index.dat
+*.index
+
+# 截图与内部评审记录（含本机路径与真实文件名，不随源码公开）
+screenshots/
+review/
