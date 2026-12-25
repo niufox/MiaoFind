@@ -26,7 +26,8 @@ enum L10n {
     static let defaultsKey = "MiaoFindLanguage"
 
     /// 命令行指定的语言：--lang zh|en|ru；--selftest 一律用中文，避免自检断言受语言影响
-    private static let argOverride: AppLanguage? = {
+    /// 用户手动切换语言后可清除，不再强行覆盖偏好
+    static private(set) var argOverride: AppLanguage? = {
         let args = CommandLine.arguments
         if args.contains("--selftest") { return .zh }
         if let i = args.firstIndex(of: "--lang"), i + 1 < args.count,
@@ -47,7 +48,11 @@ enum L10n {
 
     static var current: AppLanguage {
         get { argOverride ?? stored }
-        set { UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey) }
+        set {
+            // 命令行 --lang 覆盖运行期语言时，用户切换语言必须生效，不能被 argOverride 顶回去
+            if argOverride != nil { L10n.argOverride = nil }
+            UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey)
+        }
     }
 
     /// 取指定语言的文案（默认取当前语言）

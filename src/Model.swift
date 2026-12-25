@@ -229,6 +229,13 @@ final class AppModel: ObservableObject {
     @Published var kindFilter: KindFilter = .all {
         didSet { if kindFilter != oldValue { applySearchNow(keepSelection: true) } }
     }
+    /// 各分类的真实命中数（基于当前查询的全部候选，不受当前筛选与显示上限影响）
+    @Published private(set) var kindCounts: [KindFilter: Int] = [:]
+
+    /// 各分类的真实命中数（基于当前查询的全部候选，不受当前筛选与显示上限影响）
+    func count(for filter: KindFilter) -> Int {
+        kindCounts[filter] ?? 0
+    }
 
     // MARK: 内部
 
@@ -994,6 +1001,7 @@ final class AppModel: ObservableObject {
             lastHits = []
             lastQuery = ""
             hiddenAutoIncluded = false
+            kindCounts = [:]
             if !keepSelection { selection = 0 }
             return
         }
@@ -1015,6 +1023,24 @@ final class AppModel: ObservableObject {
         lastHits = outcome.hits
         lastQuery = q.lowercased()
         elapsedMS = outcome.elapsedMS
+
+        // 一次性统计所有分类的真实命中数（含当前未选中的分类），供筛选标签显示
+        var counts: [KindFilter: Int] = [:]
+        for f in KindFilter.allCases { counts[f] = 0 }
+        counts[.all] = outcome.hits.count
+        for i in outcome.hits {
+            let ii = Int(i)
+            guard ii < store.count, !store.isTomb(at: ii) else { continue }
+            if store.isDir(at: ii) {
+                counts[.folder, default: 0] += 1
+                continue
+            }
+            let ext = (store.name(at: ii) as NSString).pathExtension.lowercased()
+            for f in KindFilter.allCases where f != .all && f != .folder && f.exts.contains(ext) {
+                counts[f, default: 0] += 1
+            }
+        }
+        kindCounts = counts
 
         var hits = outcome.hits
         if kindFilter != .all {
@@ -1179,10 +1205,6 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func count(for filter: KindFilter) -> Int {
-        filter == kindFilter ? rows.count : 0
-    }
-
     // MARK: 最近打开
 
     private func loadUsage() {
@@ -1262,14 +1284,18 @@ final class AppModel: ObservableObject {
         if let r = selectedRow { reveal(r) }
     }
 
-    func quickLookSelected() {
-        guard let r = selectedRow else { return }
+    func quickLook(_ row: RowModel) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/qlmanage")
-        p.arguments = ["-p", r.path]
+        p.arguments = ["-p", row.path]
         p.standardOutput = FileHandle.nullDevice
         p.standardError = FileHandle.nullDevice
         try? p.run()
+    }
+
+    func quickLookSelected() {
+        guard let r = selectedRow else { return }
+        quickLook(r)
     }
 
     func copySelectedPath() {

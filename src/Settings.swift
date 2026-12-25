@@ -808,6 +808,9 @@ struct SettingsView: View {
                                     .foregroundStyle(hotKey.status.isProblem ? Color.orange : Color.primary.opacity(0.72))
                                     .fixedSize(horizontal: false, vertical: true)
                             }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityLabel(hotKey.status.text)
+                            .accessibilityAddTraits(hotKey.status.isProblem ? .isStaticText : [])
                             if let t = hotKey.lastFired {
                                 Text(L("上次触发 ") + "\(t.formatted(date: .omitted, time: .standard))")
                                     .font(F.num)

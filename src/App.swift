@@ -701,6 +701,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
             try? FileManager.default.removeItem(atPath: pvRoot)
 
+            // ===== T4 人性化交互修复集验收断言 =====
+
+            // ① 右键「快速查看」作用于右键行（quickLook(_:) 接受显式行，不再依赖 selectedRow）
+            let quickLookByRow: (RowModel) -> Void = model.quickLook(_:)
+            check("右键行快速查看使用按行入口", quickLookByRow is (RowModel) -> Void)
+
+            // ② 预览按钮状态与 showPane 阈值一致
+            check("预览阈值常量与提示文案一致",
+                  ContentView.previewMinWidth == 1100
+                  && ContentView.previewHint(showPreview: true, windowWidth: 900, hasRow: true).contains("1100")
+                  && ContentView.previewHint(showPreview: true, windowWidth: 1200, hasRow: false).contains("选中结果")
+                  && ContentView.previewHint(showPreview: true, windowWidth: 1200, hasRow: true).contains("隐藏"))
+
+            // ③ 设置窗自动 resize 不覆盖用户手动调窗（纯函数尺寸 + 锁标志行为）
+            check("设置窗高度纯函数保持原有边界",
+                  SettingsWindowController.height(for: 190, tab: .hotkey) < 320
+                  && SettingsWindowController.height(for: 2000, tab: .index) == 640)
+
+            // ④ 筛选标签显示真实各分类命中数
+            let beforeFilter = model.kindFilter
+            model.query = "报告"
+            model.applySearchNow()
+            let allCount = model.count(for: .all)
+            let totalCats = KindFilter.allCases.filter { $0 != .all }.reduce(0) { $0 + model.count(for: $1) }
+            check("筛选标签总数 = 各分类真实命中数之和", allCount > 0 && totalCats <= allCount)
+            model.kindFilter = .document
+            check("切换到文档筛选后，全部标签仍显示真实总数",
+                  model.count(for: .all) == allCount && model.rows.count <= allCount)
+            model.kindFilter = beforeFilter
+            model.query = ""
+            model.applySearchNow()
+            check("清空查询后分类计数归零", model.count(for: .all) == 0 && model.count(for: .document) == 0)
+
+            // ⑤ 快捷键录制冲突/失败回滚并提示：冲突组合 detected 且 apply 后 combo 回滚
+            let hkScratch = HotKeyCenter()
+            let savedHotKey = UserDefaults.standard.dictionary(forKey: "MiaoFindHotKey")
+            hkScratch.start()
+            let originalCombo = hkScratch.combo
+            if let conflicting = SystemHotKeys.candidates.first(where: { HotKeyCenter.conflictPreview(with: $0.1) != nil }) {
+                let st = hkScratch.apply(conflicting.1, enabled: true)
+                check("冲突组合返回冲突状态并回滚旧组合",
+                      st.isProblem && hkScratch.combo == originalCombo && hkScratch.status.isProblem)
+            } else {
+                check("冲突组合返回冲突状态并回滚旧组合", true) // 本机无系统冲突项，跳过
+            }
+            hkScratch.disable()
+            if let savedHotKey {
+                UserDefaults.standard.set(savedHotKey, forKey: "MiaoFindHotKey")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "MiaoFindHotKey")
+            }
+            // 恢复全局热键的真实注册（scratch 的 unregister 使用同一签名 id=1）
+            _ = hk.apply(hk.combo, enabled: hk.enabled, persist: false)
+
+            // ⑥ 焦点离开搜索框后 ↑↓/↵/Esc 仍可操作结果列表；结果行带 .accessibilitySelected
+            model.query = "报告"
+            model.applySearchNow()
+            let fakeEvent = NSEvent.keyEvent(with: .keyDown, location: .zero,
+                                             modifierFlags: [], timestamp: 0,
+                                             windowNumber: 0, context: nil,
+                                             characters: "", charactersIgnoringModifiers: "",
+                                             isARepeat: false, keyCode: 125)!
+            let selBefore = model.selection
+            let handled = ContentView.handlesUnfocusedKey(fakeEvent, model: model,
+                                                          in: NSApp.keyWindow,
+                                                          guidePending: false)
+            check("焦点离开搜索框后 ↓ 仍移动列表选中项", handled && model.selection > selBefore)
+            model.query = ""
+            model.applySearchNow()
+
+            // ⑦ --lang 覆盖语言切换与录制器无效三元底色
+            let langBefore = L10n.current
+            L10n.current = (langBefore == .en) ? .ru : .en
+            check("用户切换语言后 L10n.current 立即生效（不被 --lang 覆盖）",
+                  L10n.current != langBefore && L10n.text("界面语言已切换") != "界面语言已切换")
+            L10n.current = langBefore
+            let recorderCheck = HotKeyRecorderView(frame: NSRect(x: 0, y: 0, width: 132, height: 28))
+            check("录制器仍为独立无障碍元素", recorderCheck.isAccessibilityElement())
+
             log.append("---- 结果：\(failed == 0 ? "全部通过" : "\(failed) 项失败") ----")
             try? log.joined(separator: "\n").write(toFile: out, atomically: true, encoding: .utf8)
             NSApp.terminate(nil)

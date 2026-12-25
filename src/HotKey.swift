@@ -245,34 +245,56 @@ final class HotKeyCenter: ObservableObject {
         else { status = .disabled }
     }
 
+    /// 只读检查：在不改注册/不写偏好的前提下，某个组合是否与系统快捷键冲突（供录制回滚自检）
+    static func conflictPreview(with combo: HotKeyCombo) -> String? {
+        SystemHotKeys.conflict(with: combo)
+    }
+
     /// 换一个组合（或启用/禁用）。返回值给 UI 立刻用。
+    /// 冲突或注册失败时回滚旧组合并保留旧注册（或旧禁用状态），不把用户留在坏组合上。
     @discardableResult
     func apply(_ newCombo: HotKeyCombo, enabled newEnabled: Bool, persist: Bool = true) -> Status {
-        unregister()
-        combo = newCombo
-        enabled = newEnabled
-        if persist { save() }
+        let oldCombo = combo
+        let oldEnabled = enabled
+        let isChangingCombo = newCombo != oldCombo
+        let failed: Status? = {
+            unregister()
+            combo = newCombo
+            enabled = newEnabled
+            if persist { save() }
 
-        guard newEnabled else {
-            status = .disabled
-            return status
-        }
-        installHandlerIfNeeded()
+            guard newEnabled else {
+                status = .disabled
+                return nil
+            }
+            installHandlerIfNeeded()
 
-        var ref: EventHotKeyRef?
-        let id = EventHotKeyID(signature: HotKeyCenter.signature, id: 1)
-        let st = RegisterEventHotKey(newCombo.keyCode, newCombo.mods, id,
-                                     GetApplicationEventTarget(), 0, &ref)
-        if st != noErr {
-            status = .failed(st)
-            return status
-        }
-        hotKeyRef = ref
-        if let why = SystemHotKeys.conflict(with: newCombo) {
-            // 注册动作本身成功，但系统会先接管这个按键
-            status = .conflict(why)
-        } else {
+            var ref: EventHotKeyRef?
+            let id = EventHotKeyID(signature: HotKeyCenter.signature, id: 1)
+            let st = RegisterEventHotKey(newCombo.keyCode, newCombo.mods, id,
+                                         GetApplicationEventTarget(), 0, &ref)
+            if st != noErr {
+                unregister()
+                status = .failed(st)
+                return .failed(st)
+            }
+            hotKeyRef = ref
+            if let why = SystemHotKeys.conflict(with: newCombo) {
+                // 注册动作本身成功，但系统会先接管这个按键；同样需要先注销再回滚
+                unregister()
+                status = .conflict(why)
+                return .conflict(why)
+            }
             status = .active
+            return nil
+        }()
+
+        if let failed {
+            // 回滚：只有「录制新组合」才退回旧组合；启用旧组合失败时保留原组合本身
+            let rollbackCombo = isChangingCombo ? oldCombo : newCombo
+            let rollbackEnabled = isChangingCombo ? oldEnabled : false
+            _ = apply(rollbackCombo, enabled: rollbackEnabled, persist: isChangingCombo)
+            status = failed
         }
         return status
     }
@@ -454,7 +476,8 @@ final class HotKeyRecorderView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let r = bounds.insetBy(dx: 0.5, dy: 0.5)
         let path = NSBezierPath(roundedRect: r, xRadius: 7, yRadius: 7)
-        (recording ? NSColor.controlBackgroundColor : NSColor.controlBackgroundColor).setFill()
+        (recording ? NSColor.controlAccentColor.withAlphaComponent(0.10)
+                   : NSColor.controlBackgroundColor).setFill()
         path.fill()
 
         let borderColor: NSColor = recording

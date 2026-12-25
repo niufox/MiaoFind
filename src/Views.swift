@@ -196,17 +196,72 @@ struct BackgroundLayer: View {
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
     @State private var focused = false
+    /// 预览按钮状态与 showPane 阈值一致：窗口太窄时按钮显示「暂不可用」并给明确提示，而非静默无反应
+    @State private var windowWidth: CGFloat = 0
+    /// 焦点离开搜索框后仍能操作结果列表的窗口级按键监听
+    private final class KeyMonitorBox: ObservableObject {
+        var monitor: Any?
+        var installed = false
+    }
+    @StateObject private var keyMonitor = KeyMonitorBox()
 
     var body: some View {
+        ZStack {
+            mainContent
+        }
+        .frame(minWidth: 960, minHeight: 600)
+        .onAppear { installWindowKeyMonitor() }
+        .onDisappear { removeWindowKeyMonitor() }
+    }
+
+    /// 焦点离开搜索框后，↑↓/↵/Esc 仍可操作结果列表（搜索框聚焦时由 KeyTextField 接管）
+    static func handlesUnfocusedKey(_ event: NSEvent, model: AppModel,
+                                    in keyWindow: NSWindow?,
+                                    guidePending: Bool = false) -> Bool {
+        guard let keyWindow, !model.showSettings, !guidePending else { return false }
+        if let fr = keyWindow.firstResponder, fr is KeyTextField { return false }
+        if let editor = keyWindow.firstResponder as? NSTextView, editor.hasMarkedText() { return false }
+        let flags = event.modifierFlags
+        if flags.contains(.command) || flags.contains(.option) || flags.contains(.control) { return false }
+        switch event.keyCode {
+        case 125: model.moveSelection(1); return true     // ↓
+        case 126: model.moveSelection(-1); return true    // ↑
+        case 36, 76:                                      // ↵
+            if !model.rows.isEmpty { model.activateSelected(); return true }
+            return false
+        case 53: model.escape(); return true              // Esc
+        default: return false
+        }
+    }
+
+    private func installWindowKeyMonitor() {
+        guard !keyMonitor.installed else { return }
+        keyMonitor.installed = true
+        keyMonitor.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            Self.handlesUnfocusedKey(event, model: model, in: NSApp.keyWindow,
+                                     guidePending: model.protectedGuidePending) ? nil : event
+        }
+    }
+
+    private func removeWindowKeyMonitor() {
+        if let monitor = keyMonitor.monitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor.monitor = nil
+        }
+        keyMonitor.installed = false
+    }
+
+    private var mainContent: some View {
         GeometryReader { geo in
             let previewRow = model.previewOverride ?? model.selectedRow
             // 预览面板加宽到 372；窄窗自动收起阈值同步上调到 1100
-            let showPane = model.showPreview && geo.size.width >= 1100 && previewRow != nil
+            let paneAvailable = geo.size.width >= ContentView.previewMinWidth
+            let showPane = model.showPreview && paneAvailable && previewRow != nil
             let listWidth = geo.size.width - (showPane ? 372 : 0)
             let nameWidth = min(320, max(170, (listWidth - 60) * 0.34))
 
             VStack(spacing: 0) {
-                header
+                header(paneAvailable: paneAvailable, previewReady: previewRow != nil)
                 hairline
                 HStack(spacing: 0) {
                     content(nameWidth: nameWidth, listWidth: listWidth)
@@ -223,9 +278,9 @@ struct ContentView: View {
                 footer
             }
             .background(BackgroundLayer())
+            .onAppear { windowWidth = geo.size.width }
+            .onChange(of: geo.size.width) { windowWidth = $0 }
         }
-        .ignoresSafeArea()
-        .frame(minWidth: 960, minHeight: 600)
         .overlay {
             if model.protectedGuidePending {
                 ProtectedGuideOverlay()
@@ -241,6 +296,18 @@ struct ContentView: View {
         }
     }
 
+    /// 与 showPane 共用的最小窗口宽度阈值（抽成常量便于自检与提示文案对齐）
+    static let previewMinWidth: CGFloat = 1100
+
+    static func previewHint(showPreview: Bool, windowWidth: CGFloat, hasRow: Bool) -> String {
+        if !showPreview { return L("显示预览面板 ⌘I") }
+        if windowWidth > 0 && windowWidth < previewMinWidth {
+            return L("预览面板需窗口宽度 ≥ ") + "\(Int(previewMinWidth))" + L(" pt，当前 ") + "\(Int(windowWidth))" + L(" pt")
+        }
+        if !hasRow { return L("预览面板：选中结果后显示") }
+        return L("隐藏预览面板 ⌘I")
+    }
+
     private var hairline: some View {
         Rectangle().fill(UI.separator).frame(height: 1)
     }
@@ -252,14 +319,22 @@ struct ContentView: View {
     // MARK: 顶栏
 
     private var header: some View {
-        VStack(spacing: 9) {
+        header(paneAvailable: true, previewReady: true)
+    }
+
+    private func header(paneAvailable: Bool, previewReady: Bool) -> some View {
+        let previewUnavailable = model.showPreview && (!paneAvailable || !previewReady)
+        return VStack(spacing: 9) {
             HStack(spacing: 8) {
                 searchField
                 Spacer(minLength: 12)
                 sortMenu
                 toolButton(model.showPreview ? "sidebar.right" : "sidebar.squares.right",
-                           hint: model.showPreview ? L("隐藏预览面板 ⌘I") : L("显示预览面板 ⌘I"),
-                           active: model.showPreview) {
+                           hint: Self.previewHint(showPreview: model.showPreview,
+                                                  windowWidth: windowWidth,
+                                                  hasRow: previewReady),
+                           active: model.showPreview && paneAvailable && previewReady,
+                           disabled: previewUnavailable) {
                     model.showPreview.toggle()
                 }
                 toolButton("slider.horizontal.3", hint: L("索引设置 ⌘,"), active: false) {
@@ -367,7 +442,8 @@ struct ContentView: View {
     private var filterBar: some View {
         HStack(spacing: 4) {
             ForEach(KindFilter.allCases) { f in
-                FilterTab(title: f.title, on: model.kindFilter == f, count: model.count(for: f)) {
+                FilterTab(title: f.title, on: model.kindFilter == f,
+                          count: model.count(for: f)) {
                     model.kindFilter = f
                 }
             }
@@ -377,8 +453,9 @@ struct ContentView: View {
     }
 
     private func toolButton(_ symbol: String, hint: String, active: Bool,
+                            disabled: Bool = false,
                             action: @escaping () -> Void) -> some View {
-        ToolIconButton(symbol: symbol, hint: hint, active: active, action: action)
+        ToolIconButton(symbol: symbol, hint: hint, active: active, disabled: disabled, action: action)
     }
 
     // MARK: 结果区
@@ -411,12 +488,12 @@ struct ContentView: View {
                             .onTapGesture { model.select(idx) }
                             .accessibilityElement(children: .combine)
                             .accessibilityLabel("\(row.name)，\(row.path)")
-                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAddTraits(idx == model.selection ? [.isButton, .isSelected] : .isButton)
                             .accessibilityAction { model.activate(row) }
                             .contextMenu {
                                 Button(L("打开")) { model.activate(row) }
                                 Button(L("在访达中显示")) { model.reveal(row) }
-                                Button(L("快速查看")) { model.quickLookSelected() }
+                                Button(L("快速查看")) { model.quickLook(row) }
                                 Divider()
                                 Button(L("拷贝路径")) { model.copyPath(row) }
                                 Button(L("拷贝此文件")) { model.copyFile(row) }
@@ -619,6 +696,7 @@ struct ToolIconButton: View {
     let symbol: String
     let hint: String
     let active: Bool
+    var disabled: Bool = false
     let action: () -> Void
     @State private var hovered = false
 
@@ -626,18 +704,20 @@ struct ToolIconButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .regular))
-                .foregroundStyle(active ? UI.label : UI.secondary)
+                .foregroundStyle(active ? UI.label : (disabled ? UI.quaternary : UI.secondary))
                 .frame(width: 26, height: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.primary.opacity(hovered ? 0.08 : 0))
+                        .fill(Color.primary.opacity(hovered && !disabled ? 0.08 : 0))
                 )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(disabled)
         .onHover { hovered = $0 }
         .animation(.easeOut(duration: 0.15), value: hovered)
         .help(hint)
+        .accessibilityLabel(hint)
     }
 }
 
@@ -655,10 +735,10 @@ struct FilterTab: View {
             HStack(spacing: 5) {
                 Text(title)
                     .font(.system(size: 12, weight: on ? .medium : .regular))
-                if on && count > 0 {
+                if count > 0 {
                     Text(AppModel.grouped(count))
                         .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundStyle(UI.tertiary)
+                        .foregroundStyle(on ? UI.tertiary : UI.quaternary)
                 }
             }
             .foregroundStyle(on ? UI.label : UI.secondary)
