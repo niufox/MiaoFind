@@ -98,5 +98,6 @@ extension L10nTable {
         d["添加不收录的文件夹"] = Tr(en: "Add a folder to exclude", ru: "Добавить папку в исключения")
         d["添加收录的文件夹"] = Tr(en: "Add a folder to index", ru: "Добавить папку в индекс")
         d["添加文件夹…"] = Tr(en: "Add Folder…", ru: "Добавить папку…")
+        d["添加这条排除规则"] = Tr(en: "Add this exclusion rule", ru: "Добавить это правило исключения")
     }
 }

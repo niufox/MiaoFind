@@ -1084,7 +1084,7 @@ struct NoResult: View {
             Image(systemName: "questionmark.folder")
                 .font(.system(size: 24, weight: .ultraLight))
                 .foregroundStyle(UI.quaternary)
-            Text(L("没有找到「") + "\(model.query.trimmingCharacters(in: .whitespaces))" + "」")
+            Text(L("没有找到「") + "\(model.query.trimmingCharacters(in: .whitespaces))" + L("」"))
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(UI.label)
                 .lineLimit(1)

@@ -318,7 +318,7 @@ struct SettingsView: View {
             Label(L("有 ") + "\(model.unreachableRoots.count)" + L(" 个文件夹打不开，里面的文件没能收录"), systemImage: "exclamationmark.triangle.fill")
                 .font(F.hint)
                 .foregroundStyle(.orange)
-            Text(model.unreachableRoots.prefix(3).map { AppModel.tildePath($0) }.joined(separator: "、"))
+            Text(model.unreachableRoots.prefix(3).map { AppModel.tildePath($0) }.joined(separator: L("、")))
                 .font(F.hint)
                 .foregroundStyle(Color.primary.opacity(0.72))
             HStack(spacing: G.gapS) {
@@ -469,7 +469,7 @@ struct SettingsView: View {
         }
         .frame(minHeight: 34)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(L(loc.name) + "，" + status)
+        .accessibilityLabel(L(loc.name) + L("，") + status)
     }
 
     private func mediaLibraryRow(symbol: String, title: String, detail: String,
@@ -504,7 +504,7 @@ struct SettingsView: View {
                 .font(F.hint)
                 .foregroundStyle(.orange)
             Text(model.protectedDeniedPaths.prefix(3)
-                .map { AppModel.tildePath($0) }.joined(separator: "、"))
+                .map { AppModel.tildePath($0) }.joined(separator: L("、")))
                 .font(F.hint)
                 .foregroundStyle(Color.primary.opacity(0.7))
             HStack(spacing: G.gapS) {
@@ -944,9 +944,9 @@ struct SettingsView: View {
     }
 
     private static var systemRulesDescription: String {
-        let paths = Exclusion.systemPathRules.map { AppModel.tildePath($0) }.joined(separator: "、")
-        let names = Exclusion.systemNameRules.joined(separator: "、")
-        return "\(paths)" + "；" + "\(names)" + L("。App / framework 等程序包内部由下方「跳过程序包内部」开关控制；桌面、文稿、下载、照片与音乐资料库见上方「系统保护位置」。")
+        let paths = Exclusion.systemPathRules.map { AppModel.tildePath($0) }.joined(separator: L("、"))
+        let names = Exclusion.systemNameRules.joined(separator: L("、"))
+        return "\(paths)" + L("；") + "\(names)" + L("。App / framework 等程序包内部由下方「跳过程序包内部」开关控制；桌面、文稿、下载、照片与音乐资料库见上方「系统保护位置」。")
     }
 
     // MARK: - 文件选择 / 拖放 / 系统入口

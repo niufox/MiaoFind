@@ -1,6 +1,5 @@
 extension L10nTable {
     static func addC(_ d: inout [String: Tr]) {
-        d["添加这条排除规则"] = Tr(en: "Add this exclusion rule", ru: "Добавить это правило исключения")
         d["清空"] = Tr(en: "Clear", ru: "Очистить")
         d["清空 ⌘A 后按 Delete，或按 Esc"] = Tr(en: "Clear with ⌘A then Delete, or press Esc", ru: "Очистить: ⌘A, затем Delete, или Esc")
         d["清空全部排除规则？"] = Tr(en: "Clear all exclusion rules?", ru: "Очистить все правила исключения?")
@@ -96,6 +95,8 @@ extension L10nTable {
         d["预览"] = Tr(en: "Preview", ru: "Предпросмотр")
         d["默认不显示 .git、.DS_Store、.config 这类隐藏项；它们仍在收录里，勾选立刻生效、不用重新扫描。搜索以 . 开头的名字（如 .zshrc）时会自动包含。"] = Tr(en: "Hidden items such as .git, .DS_Store and .config aren't shown by default; they're still indexed, so the switch takes effect at once without a rescan. Searching a name that starts with . (e.g. .zshrc) includes them automatically.", ru: "Скрытые элементы вроде .git, .DS_Store и .config по умолчанию не показываются; они остаются в индексе, переключатель действует сразу, без пересканирования. Поиск имени, начинающегося с точки (например, .zshrc), включает их автоматически.")
         d["（空文件）"] = Tr(en: "(empty file)", ru: "(пустой файл)")
+        d["，"] = Tr(en: ", ", ru: ", ")
         d["，点击反向）"] = Tr(en: "; click to reverse)", ru: ", нажмите для обратного порядка)")
+        d["；"] = Tr(en: "; ", ru: "; ")
     }
 }

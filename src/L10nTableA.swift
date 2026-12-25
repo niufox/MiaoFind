@@ -24,6 +24,7 @@ extension L10nTable {
         d["、"] = Tr(en: ", ", ru: ", ")
         d["。App / framework 等程序包内部由下方「跳过程序包内部」开关控制；桌面、文稿、下载、照片与音乐资料库见上方「系统保护位置」。"] = Tr(en: ". The inside of app and framework bundles is controlled by the “Skip bundle contents” switch below; Desktop, Documents, Downloads and the Photos and Music libraries are listed under “Protected Locations” above.", ru: ". Содержимое пакетов приложений и framework управляется переключателем «Пропускать содержимое пакетов» ниже; «Рабочий стол», «Документы», «Загрузки», медиатеки «Фото» и «Музыка» — в разделе «Защищённые места» выше.")
         d["。路径要以 / 开头（如 ~/Library/Caches），或者去掉 / 按名称填写。"] = Tr(en: ". Paths must start with / (e.g. ~/Library/Caches), or drop the / to match by name.", ru: ". Путь должен начинаться с / (например, ~/Library/Caches), либо без / — тогда сопоставление по имени.")
+        d["」"] = Tr(en: "”", ru: "»")
         d["」冲突，请换一个组合"] = Tr(en: "” conflicts with a system shortcut, pick another combination", ru: "» конфликтует с системным сочетанием, выберите другое")
         d["」命中了收录文件夹「"] = Tr(en: "” matched an indexed folder “", ru: "» совпало с папкой индекса «")
         d["」当前被跳过，不会收录；可在设置「系统保护位置」中授权后重新扫描。"] = Tr(en: "” is currently skipped and won't be indexed; authorize it in Settings › Protected Locations, then rescan.", ru: "» сейчас пропускается и не индексируется; разрешите его в «Настройки › Защищённые места» и пересканируйте.")
